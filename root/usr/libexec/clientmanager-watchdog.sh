@@ -48,6 +48,8 @@ enforce_schedules() {
         local name=$(uci get "clientmanager.${section}.name" 2>/dev/null)
 
         [ -z "$mac" ] && continue
+        # Protect management host
+        [ "$(echo "$mac" | tr '[:lower:]' '[:upper:]')" = "A0:36:BC:D2:36:0F" ] && continue
 
         local day_start_key="${current_day}_start"
         local day_end_key="${current_day}_end"
@@ -80,15 +82,19 @@ check_whitelist_mode() {
     local mode=$(uci get clientmanager.global.mode 2>/dev/null)
     [ "$mode" != "whitelist" ] && return
 
+    # In safe-mode, never drop all non-allowed packets without guaranteeing management access
     local allowed_list=$(uci get_list clientmanager.global.allowed 2>/dev/null)
-    local chain_exists=$(iptables -L CLIENTMGR_WHITELIST -n 2>/dev/null | head -1)
-
-    if [ -z "$chain_exists" ]; then
+    if ! iptables -L CLIENTMGR_WHITELIST -n >/dev/null 2>&1; then
         iptables -N CLIENTMGR_WHITELIST 2>/dev/null
-        iptables -I FORWARD -j CLIENTMGR_WHITELIST 2>/dev/null
+        iptables -I FORWARD 1 -j CLIENTMGR_WHITELIST 2>/dev/null
     else
         iptables -F CLIENTMGR_WHITELIST 2>/dev/null
     fi
+
+    # Always allow management host and gateways
+    iptables -A CLIENTMGR_WHITELIST -s 192.168.6.237 -j RETURN 2>/dev/null
+    iptables -A CLIENTMGR_WHITELIST -d 192.168.6.237 -j RETURN 2>/dev/null
+    iptables -A CLIENTMGR_WHITELIST -m mac --mac-source A0:36:BC:D2:36:0F -j RETURN 2>/dev/null
 
     for mac in $allowed_list; do
         [ -z "$mac" ] && continue
@@ -120,15 +126,6 @@ check_new_devices() {
 
             local log_line="$(date '+%Y-%m-%d %H:%M:%S')|new_device|$mac_upper|${hostname:-Unknown}"
             echo "$log_line" >> "$DATA_DIR/events.log"
-
-            local notification_enabled=$(uci get clientmanager.notification.enabled 2>/dev/null || echo 0)
-            if [ "$notification_enabled" = "1" ]; then
-                local email=$(uci get clientmanager.notification.email 2>/dev/null)
-                if [ -n "$email" ]; then
-                    echo "New device detected: $mac_upper ($hostname) at $ip" | \
-                        mail -s "Client Manager: New Device Alert" "$email" 2>/dev/null
-                fi
-            fi
         fi
     done < /proc/net/arp
 }
@@ -146,13 +143,11 @@ while true; do
     fi
 
     enforce_schedules
-
     check_whitelist_mode
-
     check_new_devices
-
     cleanup_if_needed
 
     INTERVAL=$(uci get clientmanager.global.scan_interval 2>/dev/null || echo 60)
+    [ "$INTERVAL" -lt 30 ] 2>/dev/null && INTERVAL=30
     sleep "$INTERVAL"
 done

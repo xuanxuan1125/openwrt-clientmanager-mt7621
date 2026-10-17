@@ -27,38 +27,73 @@ function index()
 		_("设置"),
 		4)
 
+	-- Services API routes
 	entry({"admin", "services", "clientmanager", "api", "devices"},
-		call("api_devices"))
+		call("api_devices")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "block"},
-		call("api_block_device"))
+		call("api_block_device")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "unblock"},
-		call("api_unblock_device"))
+		call("api_unblock_device")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "limit"},
-		call("api_limit_speed"))
+		call("api_limit_speed")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "traffic"},
-		call("api_traffic_data"))
+		call("api_traffic_data")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "reset"},
-		call("api_reset_stats"))
+		call("api_reset_stats")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "export"},
-		call("api_export_traffic"))
+		call("api_export_traffic")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "alias"},
-		call("api_set_alias"))
+		call("api_set_alias")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "schedule"},
-		call("api_schedule"))
+		call("api_schedule")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "history"},
-		call("api_connection_history"))
+		call("api_connection_history")).leaf = true
 
 	entry({"admin", "services", "clientmanager", "api", "realtime"},
-		call("api_realtime_speed"))
+		call("api_realtime_speed")).leaf = true
+
+	-- Network compatibility aliases
+	entry({"admin", "network", "clientmanager", "api", "devices"},
+		call("api_devices")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "block"},
+		call("api_block_device")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "unblock"},
+		call("api_unblock_device")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "limit"},
+		call("api_limit_speed")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "traffic"},
+		call("api_traffic_data")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "reset"},
+		call("api_reset_stats")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "export"},
+		call("api_export_traffic")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "alias"},
+		call("api_set_alias")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "schedule"},
+		call("api_schedule")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "history"},
+		call("api_connection_history")).leaf = true
+
+	entry({"admin", "network", "clientmanager", "api", "realtime"},
+		call("api_realtime_speed")).leaf = true
 end
 
 function action_overview()
@@ -148,9 +183,16 @@ function api_block_device()
 		return
 	end
 
+	-- Protection for management computer and gateways
+	local mac_upper = mac:upper()
+	if mac_upper == "A0:36:BC:D2:36:0F" then
+		http.write_json({ success = false, error = "Cannot block management computer (A0:36:BC:D2:36:0F)" })
+		return
+	end
+
 	local sys = require("luci.sys")
 	local result = sys.exec("/usr/libexec/clientmanager-block.sh %s block 2>&1" % { mac_quote(mac) })
-	local success = (result:find("successfully") ~= nil)
+	local success = (result:find("successfully") ~= nil or result:find("already") ~= nil)
 
 	if success then
 		log_event("block", mac, name)
@@ -158,7 +200,7 @@ function api_block_device()
 
 	http.write_json({
 		success = success,
-		message = success and "Device blocked successfully" or "Failed to block device"
+		message = success and "Device blocked successfully" or (result or "Failed to block device")
 	})
 end
 
@@ -213,7 +255,7 @@ function api_limit_speed()
 
 	http.write_json({
 		success = success,
-		message = success and "Speed limit applied" or "Failed to apply speed limit"
+		message = success and "Speed limit saved" or "Failed to save speed limit"
 	})
 end
 
@@ -253,17 +295,17 @@ function api_export_traffic()
 	else
 		http.prepare_content("text/csv")
 		http.header("Content-Disposition", 'attachment; filename="traffic_stats.csv"')
-		http.write("Device Name,MAC Address,IP Address,Download (bytes),Upload (bytes),Total (bytes),Online Hours,Last Seen\n")
+		http.write("Device Name,MAC Address,IPv4 Address,IPv6 Address,Download (bytes),Upload (bytes),Total (bytes),Last Seen\n")
 		if stats and stats.devices then
 			for _, dev in ipairs(stats.devices) do
-				http.write(string.format('%s,%s,%s,%d,%d,%d,%.1f,%s\n',
+				http.write(string.format('%s,%s,%s,%s,%d,%d,%d,%s\n',
 					dev.hostname or "Unknown",
 					dev.mac or "",
 					dev.ip or "",
+					dev.ipv6 or "-",
 					tonumber(dev.download) or 0,
 					tonumber(dev.upload) or 0,
 					(tonumber(dev.download) or 0) + (tonumber(dev.upload) or 0),
-					tonumber(dev.online_hours) or 0,
 					dev.last_seen or ""
 				))
 			end
@@ -406,19 +448,33 @@ function api_realtime_speed()
 	local result = sys.exec("/usr/libexec/clientmanager-traffic.sh realtime 2>/dev/null") or ""
 
 	local devices = {}
+	local timestamp = os.time()
 	if result ~= "" then
 		local json = require("luci.jsonc")
 		local data = json.parse(result)
 		if data and data.devices then
 			devices = data.devices
 		end
+		if data and data.timestamp then
+			timestamp = data.timestamp
+		end
 	end
 
 	http.write_json({
 		success = true,
 		devices = devices,
-		timestamp = os.time()
+		timestamp = timestamp
 	})
+end
+
+function is_randomized_mac(mac)
+	if not mac then return false end
+	local clean = mac:gsub("[:-]", "")
+	local first_byte = tonumber(clean:sub(1, 2), 16)
+	if first_byte and (first_byte % 4 >= 2) then
+		return true
+	end
+	return false
 end
 
 function get_connected_devices()
@@ -428,9 +484,9 @@ function get_connected_devices()
 
 	local mode = uci:get("clientmanager", "global", "mode") or "blacklist"
 
+	-- 1. DHCP leases
 	local leases_file = sys.exec("cat /tmp/dhcp.leases 2>/dev/null") or ""
 	local dhcp_leases = {}
-
 	for line in leases_file:gmatch("[^\r\n]+") do
 		local timestamp, mac, ip, name, id = line:match("^(%d+) (%S+) (%S+) (%S+) (%S+)")
 		if mac and ip then
@@ -442,6 +498,23 @@ function get_connected_devices()
 		end
 	end
 
+	-- 2. IPv6 neighbors
+	local ipv6_neighs = {}
+	local neigh_out = sys.exec("ip -6 neigh show dev br-lan 2>/dev/null") or ""
+	for line in neigh_out:gmatch("[^\r\n]+") do
+		if not line:find("FAILED") then
+			local ip6, mac = line:match("^(%S+)%s+.*lladdr%s+(%S+)")
+			if ip6 and mac then
+				local mac_l = mac:lower()
+				-- Prefer global unicast over link-local
+				if not ipv6_neighs[mac_l] or (ip6:match("^[23]") and not ipv6_neighs[mac_l]:match("^[23]")) then
+					ipv6_neighs[mac_l] = ip6
+				end
+			end
+		end
+	end
+
+	-- 3. Device aliases
 	local aliases = {}
 	uci:foreach("clientmanager", "device", function(s)
 		if s.mac and s.alias and s.alias ~= "" then
@@ -449,6 +522,18 @@ function get_connected_devices()
 		end
 	end)
 
+	-- 4. Speed limits
+	local limits = {}
+	uci:foreach("clientmanager", "limit", function(s)
+		if s.mac and s.mac ~= "" then
+			limits[s.mac:lower()] = {
+				download = tonumber(s.download) or 0,
+				upload = tonumber(s.upload) or 0
+			}
+		end
+	end)
+
+	-- 5. Blocked / Allowed lists
 	local blocked_set = {}
 	local blocked_list = uci:get_list("clientmanager", "global", "blocked") or {}
 	for _, bmac in ipairs(blocked_list) do
@@ -465,6 +550,25 @@ function get_connected_devices()
 		end
 	end
 
+	-- 6. Traffic database
+	local traffic_db = {}
+	local tf = io.open("/etc/clientmanager/traffic.db", "r")
+	if tf then
+		for line in tf:lines() do
+			if not line:match("^#") and line:match("%S") then
+				local mac, ip, hname, dl, ul = line:match("^(%S+)|(%S+)|(%S+)|(%d+)|(%d+)")
+				if mac then
+					traffic_db[mac:lower()] = {
+						download = tonumber(dl) or 0,
+						upload = tonumber(ul) or 0
+					}
+				end
+			end
+		end
+		tf:close()
+	end
+
+	-- 7. Parse ARP table
 	local arp_table = sys.exec("cat /proc/net/arp 2>/dev/null") or ""
 
 	for line in arp_table:gmatch("[^\r\n]+") do
@@ -475,7 +579,7 @@ function get_connected_devices()
 
 			local is_online = (flags == "0x2" or flags == "0x6")
 
-			local hostname = dhcp_info.name
+			local hostname = aliases[mac_lower] or dhcp_info.name
 			if not hostname then
 				if validate_ip(ip) then
 					hostname = sys.exec("nslookup %s 127.0.0.1 2>/dev/null | grep 'name =' | head -1 | awk '{print $4}' | sed 's/\\.$//'" % { ip }) or ""
@@ -484,9 +588,7 @@ function get_connected_devices()
 			end
 
 			local oui = mac:sub(1, 8):gsub(":", "-"):upper()
-			local vendor = get_vendor_by_oui(oui) or "Unknown"
-
-			local display_name = aliases[mac_lower] or hostname or "Unknown"
+			local vendor = get_vendor_by_oui(oui, mac_lower)
 
 			local is_blocked = false
 			if mode == "whitelist" then
@@ -495,19 +597,31 @@ function get_connected_devices()
 				is_blocked = blocked_set[mac_lower] or false
 			end
 
-			local online_hours = get_online_hours(mac_lower)
+			local limit_info = limits[mac_lower]
+			local limit_str = "未限速"
+			if limit_info and (limit_info.download > 0 or limit_info.upload > 0) then
+				limit_str = string.format("限速: ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
+			end
+
+			local tdata = traffic_db[mac_lower] or { download = 0, upload = 0 }
+			local ipv6_addr = ipv6_neighs[mac_lower] or "-"
 
 			table.insert(devices, {
 				mac = mac_lower,
 				ip = ip,
-				hostname = display_name,
+				ipv6 = ipv6_addr,
+				hostname = hostname or "Unknown",
 				vendor = vendor,
 				interface = device or "br-lan",
 				online = is_online,
 				blocked = is_blocked,
+				limit_str = limit_str,
+				total_download = tdata.download,
+				total_upload = tdata.upload,
+				download_speed = 0,
+				upload_speed = 0,
 				last_seen = dhcp_info.expires and os.date("%Y-%m-%d %H:%M:%S", dhcp_info.expires) or "Unknown",
 				type = guess_device_type(vendor, hostname or ""),
-				online_hours = online_hours,
 				mode = mode
 			})
 		end
@@ -526,30 +640,65 @@ function get_connected_devices()
 	return devices
 end
 
-function get_vendor_by_oui(oui)
-	local db_path = "/usr/share/clientmanager/oui.txt"
-	local fs = require("nixio").fs
-
-	if not fs.access(db_path) then
-		return nil
+function get_vendor_by_oui(oui, mac)
+	if is_randomized_mac(mac) then
+		return "随机 MAC / 无法可靠判断厂商"
 	end
 
-	local f = io.open(db_path, "r")
-	if not f then return nil end
+	local db_path = "/usr/share/clientmanager/oui.txt"
+	local fs = require("nixio").fs
+	local vendor = nil
 
-	for line in f:lines() do
-		line = line:match("^%s*(.-)%s*$")
-		if line ~= "" and line:sub(1, 1) ~= "#" then
-			local prefix, vendor = line:match("^(%S*)%s+(.+)$")
-			if prefix == oui then
-				f:close()
-				return vendor
+	if fs.access(db_path) then
+		local f = io.open(db_path, "r")
+		if f then
+			for line in f:lines() do
+				line = line:match("^%s*(.-)%s*$")
+				if line ~= "" and line:sub(1, 1) ~= "#" then
+					local prefix, v = line:match("^(%S+)%s+(.+)$")
+					if prefix == oui then
+						vendor = v
+						break
+					end
+				end
 			end
+			f:close()
 		end
 	end
 
-	f:close()
-	return nil
+	if vendor then
+		local brand_map = {
+			["Apple"] = "苹果 (Apple)",
+			["Huawei"] = "华为 (Huawei)",
+			["Xiaomi"] = "小米 (Xiaomi)",
+			["Honor"] = "荣耀 (Honor)",
+			["Samsung"] = "三星 (Samsung)",
+			["OPPO"] = "OPPO",
+			["vivo"] = "vivo",
+			["Lenovo"] = "联想 (Lenovo)",
+			["Intel"] = "英特尔 (Intel)",
+			["TP-Link"] = "普联 (TP-Link)",
+			["ASUSTek"] = "华硕 (ASUS)",
+			["Cisco"] = "思科 (Cisco)",
+			["ZTE"] = "中兴 (ZTE)",
+			["MediaTek"] = "联发科 (MediaTek)",
+			["Espressif"] = "乐鑫 (Espressif)",
+			["Tuya"] = "涂鸦智能 (Tuya)",
+			["Realtek"] = "瑞昱 (Realtek)",
+			["VMware"] = "VMware",
+			["Tenda"] = "腾达 (Tenda)",
+			["Mercusys"] = "水星 (MERCUSYS)",
+			["H3C"] = "新华三 (H3C)"
+		}
+		for k, v in pairs(brand_map) do
+			if vendor:lower():find(k:lower(), 1, true) then
+				return v
+			end
+		end
+		return vendor
+	end
+
+	return "未知厂商"
 end
 
 function guess_device_type(vendor, hostname)
@@ -559,35 +708,29 @@ function guess_device_type(vendor, hostname)
 	local v = vendor:lower()
 	local h = hostname:lower()
 
-	if h:match("iphone") or h:match("android") or h:match("galaxy") or h:match("pixel") or h:match("huawei%-") or h:match("redmi") then
-		return "Mobile"
+	if h:match("iphone") or h:match("android") or h:match("galaxy") or h:match("pixel") or h:match("huawei") or h:match("redmi") or h:match("al00") or h:match("an00") then
+		return "手机 (Mobile)"
 	end
-	if h:match("ipad") or h:match("tablet") then
-		return "Tablet"
+	if h:match("ipad") or h:match("tablet") or h:match("pad") then
+		return "平板 (Tablet)"
 	end
-	if h:match("tv") or h:match("roku") or h:match("chromecast") or h:match("fire%-tv") then
-		return "Smart TV"
+	if h:match("tv") or h:match("roku") or h:match("chromecast") or h:match("box") then
+		return "电视/盒子 (TV)"
 	end
-	if h:match("echo") or h:match("home") or h:match("nest") or h:match("ring") or h:match("smart") then
-		return "IoT Device"
+	if h:match("nas") or h:match("server") then
+		return "服务器 (Server/NAS)"
 	end
-	if v:match("mikrotik") or v:match("ubiquiti") or v:match("tp%-link") or v:match("netgear") or v:match("asus") then
-		return "Router"
+	if v:match("apple") then
+		return "苹果设备"
 	end
-	if h:match("playstation") or h:match("xbox") or h:match("nintendo") or h:match("switch") then
-		return "Game Console"
+	if v:match("huawei") or v:match("xiaomi") or v:match("samsung") or v:match("oppo") or v:match("vivo") then
+		return "移动设备"
 	end
-	if v:match("apple") and not h:match("tv") then
-		return "Mobile"
-	end
-	if v:match("samsung") or v:match("huawei") or v:match("xiaomi") then
-		return "Mobile"
-	end
-	if v:match("vmware") or v:match("virtual") then
-		return "Virtual"
+	if v:match("intel") then
+		return "电脑 (PC)"
 	end
 
-	return "Computer"
+	return "终端设备"
 end
 
 function get_traffic_statistics()
@@ -606,29 +749,6 @@ function get_traffic_statistics()
 	end
 
 	return data
-end
-
-function get_online_hours(mac)
-	local sys = require("luci.sys")
-	local history_file = "/etc/clientmanager/online.db"
-
-	if not nixio.fs.access(history_file) then
-		return 0
-	end
-
-	local total_seconds = 0
-	local f = io.open(history_file, "r")
-	if not f then return 0 end
-
-	for line in f:lines() do
-		local entry_mac, start_ts, end_ts = line:match("^(%S+)|(%d+)|(%d+)$")
-		if entry_mac and entry_mac:lower() == mac:lower() and start_ts and end_ts then
-			total_seconds = total_seconds + (tonumber(end_ts) - tonumber(start_ts))
-		end
-	end
-
-	f:close()
-	return math.floor(total_seconds / 3600 * 10 + 0.5) / 10
 end
 
 function log_event(event_type, mac, name)

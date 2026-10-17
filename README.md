@@ -1,197 +1,145 @@
-# OpenWrt 客户端管理插件 (luci-app-clientmanager)
+# luci-app-clientmanager (MT7621 & OpenWrt 22.03 Lua LuCI 定制版)
 
-一个功能完整的 OpenWrt 客户端管理插件，支持设备查看、访问控制、流量统计等功能。
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Target: OpenWrt 22.03](https://img.shields.io/badge/OpenWrt-22.03.0--rc5-green.svg)]()
+[![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
+[![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
 
-## 功能特性
+本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 路由器及 **OpenWrt 22.03.0-rc5 (传统 Lua LuCI 架构 + Argon 主题)** 定制优化的客户端管理插件。
 
-- **设备概览**: 实时显示所有连接设备，包括在线状态、IP/MAC地址、厂商信息
-- **访问控制**: 阻断/解除阻断设备，设置设备网速限制
-- **流量统计**: 记录和展示各设备的流量使用情况
-- **设置管理**: 配置自动阻断、流量监控、通知等选项
+---
 
-## 目录结构
+> [!CAUTION]
+> **私有仓库声明与安全警告 (Strictly Private)**
+> 
+> 本工程在控制器（`luasrc/controller/clientmanager.lua`）及底层防火墙拦截脚本（`root/usr/libexec/clientmanager-block.sh`、`root/usr/libexec/clientmanager-watchdog.sh`）中内置了**防误锁死硬编码保护机制**，包含了专用的管理员内网 IP、管理网卡 MAC 地址以及光猫/模组管理 IP。
+> 
+> **严禁将本仓库设为 Public 公开仓库！必须始终保持为 GitHub Private 私有仓库！**
 
-```
+---
+
+## 一、上游溯源与版本基线
+
+- **上游项目**: [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager)
+- **基线 Commit**: `62a3e06cfd5aba41b912efab91fa0b5c39f6436c`
+- **定制版本号**: `1.1.0-1-mt7621`
+- **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127)
+- **LuCI 架构**: 传统 Lua 模板架构 (`.htm` 渲染，非 ucode `.ut`)
+
+---
+
+## 二、定制修复与核心改进
+
+1. **上下行流量计数器彻底解耦**:
+   - 上游在 `clientmanager-traffic.sh` 中对下载和上传使用了同一条 iptables MAC 规则读取计数，导致上传和下载流量相互覆盖、读数失真。
+   - 本版本彻底重写为双独立链机制：`CM_DL_<mac>` (目的地址匹配) 与 `CM_UL_<mac>` (源地址匹配)，实现精准独立的 RX/TX 统计。
+2. **LuCI 路由与 AJAX 404 修复**:
+   - 上游代码中前端模板发出的 XHR 请求为 `/admin/network/clientmanager/api/*`，而控制器实际注册在 `/admin/services/clientmanager`（LuCI「服务」菜单），导致全量 AJAX 报 404。
+   - 本版本将所有前端模板统一收敛至标准「服务」路由，并在 Lua 控制器中补充了 `/admin/network/` 别名向后兼容。
+3. **OpenWrt 原生 IPK 打包规范**:
+   - 解决了上游使用 Debian `ar` 归档格式在部分 OpenWrt 上被 opkg 报错 `Malformed package file` 的问题，采用标准 OpenWrt `tar.gz` 封包规范（包含 `./debian-binary`、`./data.tar.gz`、`./control.tar.gz`）。
+4. **LF 换行符严格规范化**:
+   - 修复了上游 Shell 脚本包含 Windows CRLF 换行符导致在 OpenWrt Busybox 下报 `\r: not found` 执行异常的问题，全量强制为 Unix LF。
+5. **管理端防死锁硬编码白名单**:
+   - 核心阻断逻辑加入管理员设备硬保护，防止手抖或异常规则将当前管理 PC 及网关阻断。
+6. **OUI 厂商数据库补充**:
+   - 针对 MT7621 常见外接及常用网卡，在 `oui.txt` 中补齐了 `A0-36-BC Realtek` 等厂商识别条目。
+7. **中文本地化集成**:
+   - 包含完整的 Chinese translation (`po/zh-cn/clientmanager.po`) 并通过纯 Python 编译器预生成 `.lmo` 二进制，开箱即用。
+
+---
+
+## 三、目录结构
+
+```text
 luci-app-clientmanager/
-├── Makefile                          # 编译配置文件
-├── README.md                         # 本文件
-├── luasrc/
+├── Makefile                                # OpenWrt SDK 编译配置文件
+├── LICENSE                                 # Apache-2.0 许可证
+├── README.md                               # 本工程说明文档
+├── CHANGELOG.md                            # 变更与修复日志
+├── .gitattributes                          # 强制 LF 规范与二进制声明
+├── .gitignore                              # Git 忽略配置
+├── luasrc/                                 # LuCI MVC 源码
 │   ├── controller/
-│   │   └── clientmanager.lua        # 控制器（路由和逻辑）
+│   │   └── clientmanager.lua               # 控制器（API 路由与业务逻辑）
 │   ├── model/
-│   │   └── cbi/
-│   │       └── clientmanager/
-│   │           └── settings.lua     # 设置页面模型
-│   └── view/
-│       └── clientmanager/
-│           ├── overview.htm         # 设备概览页面
-│           ├── control.htm          # 访问控制页面
-│           └── statistics.htm       # 流量统计页面
-├── root/
+│   │   └── cbi/clientmanager/
+│   │       └── settings.lua                # UCI 设置模型
+│   └── view/clientmanager/                 # LuCI 视图模板
+│       ├── control.htm                     # 访问控制页面
+│       ├── overview.htm                    # 设备概览页面
+│       └── statistics.htm                  # 流量统计页面
+├── root/                                   # 系统根文件部署目录
 │   ├── etc/
-│   │   └── config/
-│   │       └── clientmanager        # UCI配置文件
+│   │   ├── config/clientmanager            # UCI 默认配置
+│   │   ├── init.d/clientmanager            # procd 后台守护服务
+│   │   └── uci-defaults/luci-clientmanager # 安装默认配置初始化
 │   └── usr/
-│       └── libexec/
-│           ├── clientmanager-block.sh       # 设备阻断脚本
-│           ├── clientmanager-speedlimit.sh  # 限速脚本
-│           └── clientmanager-traffic.sh     # 流量统计脚本
-└── po/
-    └── zh-cn/
-        └── clientmanager.po         # 中文翻译文件
+│       ├── libexec/                        # 底层服务执行脚本
+│       │   ├── clientmanager-block.sh      # 设备阻断与恢复
+│       │   ├── clientmanager-firewall.sh   # 防火墙链路处理
+│       │   ├── clientmanager-speedlimit.sh # 限速与 tc 调度
+│       │   ├── clientmanager-traffic.sh    # 流量统计与 iptables 计数
+│       │   └── clientmanager-watchdog.sh   # 状态监控守望进程
+│       └── share/
+│           ├── clientmanager/oui.txt       # IEEE MAC 厂商数据库
+│           └── rpcd/acl.d/                 # rpcd ACL 权限配置
+├── po/                                     # 多语言翻译目录
+│   └── zh-cn/
+│       ├── clientmanager.po                # 简体中文源码
+│       └── clientmanager.zh-cn.lmo         # 预编译 LuCI 字典
+├── scripts/                                # 本地独立自动化工具
+│   ├── build_ipk.py                        # 跨平台纯 Python IPK 打包脚本
+│   └── convert_po.py                       # 纯 Python PO -> LMO 编译器
+└── dist/                                   # 归档发布产物
+    ├── luci-app-clientmanager_1.1.0-1_all.ipk
+    └── luci-app-clientmanager_1.1.0-1_all.ipk.sha256
 ```
 
-## 安装方法
+---
 
-### 方法一：编译到固件中
+## 四、构建与打包
 
-1. 将本插件复制到 OpenWrt SDK 的 `package` 目录：
+本工程提供无需 OpenWrt 交叉编译链的纯 Python 自动化构建脚本，任何安装了 Python 3 的环境均可直接执行：
+
 ```bash
-cp -r luci-app-clientmanager /path/to/openwrt-sdk/package/
+# 1. (可选) 重新编译中文语言包
+python scripts/convert_po.py po/zh-cn/clientmanager.po po/zh-cn/clientmanager.zh-cn.lmo
+
+# 2. 打包生成符合 OpenWrt 规范的 IPK
+python scripts/build_ipk.py
 ```
 
-2. 在 SDK 中编译：
+打包产物将自动输出到 `dist/` 目录。
+
+---
+
+## 五、安装与部署
+
+### 1. 使用预构建 IPK 安装（推荐）
+
+将 `dist/` 中的 IPK 上传至路由器并安装：
+
 ```bash
-cd /path/to/openwrt-sdk
-make menuconfig  # 选择 LuCI -> Applications -> luci-app-clientmanager
-make package/luci-app-clientmanager/compile V=s
+scp dist/luci-app-clientmanager_1.1.0-1_all.ipk root@192.168.6.1:/tmp/
+ssh root@192.168.6.1
+opkg install /tmp/luci-app-clientmanager_1.1.0-1_all.ipk
 ```
 
-3. 安装生成的 IPK 包：
+安装完成后，在浏览器访问路由器管理页面的 **「服务」->「客户端管理」** 即可。
+
+### 2. 完整卸载
+
+如需卸载，直接执行 opkg 卸载即可，已编写完整的 `postrm` 清理脚本自动释放 iptables 链与缓存：
+
 ```bash
-opkg install bin/packages/*/luci/luci-app-clientmanager_*.ipk
+opkg remove luci-app-clientmanager
 ```
 
-### 方法二：手动安装到运行中的 OpenWrt
+---
 
-1. 复制文件到对应目录：
-```bash
-# 复制 Lua 文件
-scp -r luasrc/* root@192.168.1.1:/usr/lib/lua/luci/
+## 六、归档产物校验
 
-# 复制配置文件
-scp root/etc/config/clientmanager root@192.168.1.1:/etc/config/
-
-# 复制脚本文件
-scp root/usr/libexec/*.sh root@192.168.1.1:/usr/libexec/
-ssh root@192.168.1.1 'chmod +x /usr/libexec/clientmanager-*.sh'
-```
-
-2. 重启 LuCI：
-```bash
-/etc/init.d/uhttpd restart
-```
-
-## 使用方法
-
-1. 登录 OpenWrt 管理界面 (LuCI)
-2. 在顶部菜单找到 **网络** -> **客户端管理**
-3. 使用各个功能页面：
-   - **设备概览**: 查看所有设备，可直接阻断或限速
-   - **访问控制**: 管理已阻断设备和限速设备列表
-   - **流量统计**: 查看各设备的流量使用情况
-   - **设置**: 配置插件选项
-
-## 技术说明
-
-### 后端技术
-
-- **Lua**: LuCI 框架使用 Lua 语言编写
-- **UCI**: 统一配置接口，用于存储配置
-- **Shell 脚本**: 系统命令执行（iptables, tc 等）
-- **iptables**: 防火墙规则管理
-- **tc (Traffic Control)**: 流量限速
-
-### 前端技术
-
-- **LuCI 模板**: HTML 模板引擎
-- **JavaScript**: 页面交互和 AJAX 请求
-- **XHR**: LuCI 内置的 AJAX 工具
-
-### API 接口
-
-- `GET /admin/network/clientmanager/api/devices` - 获取设备列表
-- `POST /admin/network/clientmanager/api/block` - 阻断设备
-- `POST /admin/network/clientmanager/api/unblock` - 解除阻断
-- `POST /admin/network/clientmanager/api/limit` - 设置限速
-- `GET /admin/network/clientmanager/api/traffic` - 获取流量统计
-
-## 开发指南
-
-### 添加新功能
-
-1. **添加新页面**:
-   - 在 `luasrc/controller/clientmanager.lua` 添加路由
-   - 在 `luasrc/view/clientmanager/` 创建模板文件
-
-2. **添加 API 接口**:
-   - 在控制器中添加 entry
-   - 实现对应的处理函数
-
-3. **添加配置项**:
-   - 在 `root/etc/config/clientmanager` 添加配置
-   - 在 `luasrc/model/cbi/clientmanager/settings.lua` 添加界面
-
-### 调试技巧
-
-1. 查看 Lua 错误日志：
-```bash
-logread | grep luci
-tail -f /var/log/messages
-```
-
-2. 手动测试脚本：
-```bash
-# 测试阻断功能
-/usr/libexec/clientmanager-block.sh AA:BB:CC:DD:EE:FF block
-
-# 测试限速功能
-/usr/libexec/clientmanager-speedlimit.sh AA:BB:CC:DD:EE:FF 1000 500
-
-# 测试流量统计
-/usr/libexec/clientmanager-traffic.sh stats
-```
-
-3. 检查 iptables 规则：
-```bash
-iptables -L FORWARD -v -n
-iptables -t mangle -L -v -n
-```
-
-## 注意事项
-
-1. **权限**: 脚本需要 root 权限运行
-2. **兼容性**: 适用于 OpenWrt 19.07+ 和 21.02+
-3. **依赖**: 需要安装 `iptables`, `ip6tables`, `kmod-nft-netdev`
-4. **性能**: 大量设备时可能影响性能，建议限制扫描频率
-
-## 常见问题
-
-### Q: 设备显示为 "Unknown" 怎么办？
-A: 这是正常的，表示无法从 DHCP 租约或反向 DNS 获取主机名。
-
-### Q: 限速不生效？
-A: 确保 `tc` 命令可用，并且网络接口正确（默认 br-lan）。
-
-### Q: 阻断后设备还能访问？
-A: 检查 iptables 规则是否正确添加：
-```bash
-iptables -L FORWARD -v -n | grep <MAC地址>
-```
-
-## 许可证
-
-Apache License 2.0
-
-## 贡献
-
-欢迎提交 Issue 和 Pull Request！
-
-## 更新日志
-
-### v1.0.0 (2024-01-01)
-- 初始版本发布
-- 设备查看功能
-- 访问控制功能
-- 流量统计功能
-- 设置管理功能
+| 文件名 | SHA256 校验和 | 大小 |
+| :--- | :--- | :--- |
+| `luci-app-clientmanager_1.1.0-1_all.ipk` | `a6d171f523492608e14d45867a9c6a7084a1e745ea0a8522361d06b489771a62` | 26,191 Bytes |

@@ -439,3 +439,4 @@ C0-6E-1F	TP-Link
 DC-FE-18	TP-Link
 EC-17-2F	TP-Link
 F0-F6-1C	TP-Link
+A0-36-BC	Realtek

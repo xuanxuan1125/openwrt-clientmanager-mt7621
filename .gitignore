@@ -1,21 +1,21 @@
 # Build artifacts
 *.ipk
+!dist/*.ipk
 *.deb
 *.tar.gz
+!dist/*.tar.gz
 
-# IDE
+# IDE & OS
 .idea/
 .vscode/
 *.swp
 *.swo
-
-# OS
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
 
-# Logs
+# Logs & temp
 *.log
-
-# Temporary files
 tmp/
 temp/

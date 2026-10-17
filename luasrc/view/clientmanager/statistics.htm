@@ -1,24 +1,24 @@
 <%+header%>
 
 <div class="cbi-map">
-    <h2><%:Traffic Statistics%></h2>
+    <h2><%:客户端管理%> - <%:流量统计%></h2>
     <div class="cbi-section-descr">
-        <%:View traffic usage statistics for all devices%>
+        <%:查看并分析局域网内各终端设备的累计上传、下载流量及历史活跃记录。%>
     </div>
 
     <div class="cbi-section">
         <div class="stats-summary">
             <div class="stat-card">
-                <div class="stat-title"><%:Total Devices%></div>
+                <div class="stat-title"><%:统计设备数%></div>
                 <div class="stat-value" id="total-devices">-</div>
             </div>
             <div class="stat-card">
-                <div class="stat-title"><%:Total Download%></div>
-                <div class="stat-value" id="total-download">-</div>
+                <div class="stat-title"><%:全网累计下载%></div>
+                <div class="stat-value speed-dl" id="total-download">-</div>
             </div>
             <div class="stat-card">
-                <div class="stat-title"><%:Total Upload%></div>
-                <div class="stat-value" id="total-upload">-</div>
+                <div class="stat-title"><%:全网累计上传%></div>
+                <div class="stat-value speed-ul" id="total-upload">-</div>
             </div>
         </div>
 
@@ -26,32 +26,34 @@
             <table class="cbi-section-table" id="stats-table">
                 <thead>
                     <tr class="cbi-section-table-titles">
-                        <th class="cbi-section-table-cell"><%:Device Name%></th>
-                        <th class="cbi-section-table-cell"><%:MAC Address%></th>
-                        <th class="cbi-section-table-cell"><%:IP Address%></th>
-                        <th class="cbi-section-table-cell"><%:Download%></th>
-                        <th class="cbi-section-table-cell"><%:Upload%></th>
-                        <th class="cbi-section-table-cell"><%:Total%></th>
-                        <th class="cbi-section-table-cell"><%:Last Seen%></th>
+                        <th class="cbi-section-table-cell"><%:设备名称%></th>
+                        <th class="cbi-section-table-cell"><%:MAC 地址%></th>
+                        <th class="cbi-section-table-cell"><%:IPv4 地址%></th>
+                        <th class="cbi-section-table-cell"><%:IPv6 地址%></th>
+                        <th class="cbi-section-table-cell"><%:累计下载%></th>
+                        <th class="cbi-section-table-cell"><%:累计上传%></th>
+                        <th class="cbi-section-table-cell"><%:总计流量%></th>
+                        <th class="cbi-section-table-cell"><%:最后活跃时间%></th>
                     </tr>
                 </thead>
                 <tbody id="stats-list">
+                    <tr><td colspan="8" class="cbi-section-table-cell" style="text-align:center;"><%:正在加载统计数据...%></td></tr>
                 </tbody>
             </table>
         </div>
 
         <div class="cbi-section-actions">
             <button class="btn cbi-button cbi-button-refresh" onclick="refreshStats()">
-                <%:Refresh%>
+                <%:刷新数据%>
             </button>
             <button class="btn cbi-button cbi-button-negative" onclick="resetStats()">
-                <%:Reset Statistics%>
+                <%:清空统计数据%>
             </button>
             <button class="btn cbi-button" onclick="exportStats('csv')">
-                <%:Export CSV%>
+                <%:导出 CSV 报表%>
             </button>
             <button class="btn cbi-button" onclick="exportStats('json')">
-                <%:Export JSON%>
+                <%:导出 JSON%>
             </button>
         </div>
     </div>
@@ -79,7 +81,7 @@
     }
 
     function loadStats() {
-        new XHR().get('<%=url("admin/network/clientmanager/api/traffic")%>', null, function(xhr, data) {
+        new XHR().get('<%=url("admin/services/clientmanager/api/traffic")%>', null, function(xhr, data) {
             try {
                 var result = JSON.parse(xhr.responseText);
                 if (result.success && result.data) {
@@ -87,7 +89,7 @@
                 }
             } catch(e) {
                 document.getElementById('stats-list').innerHTML =
-                    '<tr><td colspan="7" class="cbi-section-table-cell" style="text-align:center;"><%:Failed to load statistics%></td></tr>';
+                    '<tr><td colspan="8" class="cbi-section-table-cell" style="text-align:center;"><%:加载统计数据失败%></td></tr>';
             }
         });
     }
@@ -108,18 +110,19 @@
 
                 var row = document.createElement('tr');
                 row.className = 'cbi-section-table-row';
-                row.innerHTML = '<td class="cbi-section-table-cell">' + escapeHtml(device.hostname || 'Unknown') + '</td>' +
-                               '<td class="cbi-section-table-cell">' + escapeHtml(device.mac) + '</td>' +
+                row.innerHTML = '<td class="cbi-section-table-cell"><strong>' + escapeHtml(device.hostname || 'Unknown') + '</strong></td>' +
+                               '<td class="cbi-section-table-cell"><code>' + escapeHtml(device.mac) + '</code></td>' +
                                '<td class="cbi-section-table-cell">' + escapeHtml(device.ip || '-') + '</td>' +
-                               '<td class="cbi-section-table-cell">' + formatBytes(dl) + '</td>' +
-                               '<td class="cbi-section-table-cell">' + formatBytes(ul) + '</td>' +
-                               '<td class="cbi-section-table-cell">' + formatBytes(dl + ul) + '</td>' +
+                               '<td class="cbi-section-table-cell ipv6-cell" title="' + escapeHtml(device.ipv6 || '-') + '">' + escapeHtml(device.ipv6 || '-') + '</td>' +
+                               '<td class="cbi-section-table-cell speed-dl">' + formatBytes(dl) + '</td>' +
+                               '<td class="cbi-section-table-cell speed-ul">' + formatBytes(ul) + '</td>' +
+                               '<td class="cbi-section-table-cell"><strong>' + formatBytes(dl + ul) + '</strong></td>' +
                                '<td class="cbi-section-table-cell">' + escapeHtml(device.last_seen || '-') + '</td>';
                 tbody.appendChild(row);
             });
         } else {
             var row = document.createElement('tr');
-            row.innerHTML = '<td colspan="7" class="cbi-section-table-cell" style="text-align: center;"><%:No data available%></td>';
+            row.innerHTML = '<td colspan="8" class="cbi-section-table-cell" style="text-align: center;"><%:暂无流量记录%></td>';
             tbody.appendChild(row);
         }
 
@@ -133,11 +136,11 @@
     }
 
     function resetStats() {
-        if (confirm('<%:Are you sure you want to reset all statistics? This action cannot be undone.%>')) {
-            new XHR().post('<%=url("admin/network/clientmanager/api/reset")%>', {}, function(xhr, data) {
+        if (confirm('<%:确认重置并清空所有流量统计数据吗？此操作不可逆。%>')) {
+            new XHR().post('<%=url("admin/services/clientmanager/api/reset")%>', {}, function(xhr, data) {
                 var result = JSON.parse(xhr.responseText);
                 if (result.success) {
-                    alert('<%:Statistics reset successfully%>');
+                    alert('<%:统计数据已成功清空%>');
                     loadStats();
                 }
             });
@@ -145,7 +148,7 @@
     }
 
     function exportStats(format) {
-        window.location.href = '<%=url("admin/network/clientmanager/api/export")%>?format=' + format;
+        window.location.href = '<%=url("admin/services/clientmanager/api/export")%>?format=' + format;
     }
 
     document.addEventListener('DOMContentLoaded', loadStats);
@@ -155,21 +158,25 @@
 <style type="text/css">
     .stats-summary {
         display: flex;
-        gap: 20px;
+        gap: 15px;
         margin-bottom: 20px;
         flex-wrap: wrap;
     }
     .stat-card {
-        background: #f5f5f5;
-        border: 1px solid #ddd;
-        border-radius: 4px;
-        padding: 15px 20px;
-        min-width: 150px;
+        background: #fff;
+        border: 1px solid #e9ecef;
+        border-radius: 6px;
+        padding: 12px 18px;
+        min-width: 140px;
         text-align: center;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
     }
-    .stat-title { font-size: 12px; color: #666; margin-bottom: 5px; }
-    .stat-value { font-size: 24px; font-weight: bold; color: #333; }
-    .table-wrapper { overflow-x: auto; }
+    .stat-title { font-size: 12px; color: #8898aa; margin-bottom: 5px; font-weight: 600; }
+    .stat-value { font-size: 20px; font-weight: bold; color: #32325d; }
+    .speed-dl { color: #2dce89; }
+    .speed-ul { color: #5e72e4; }
+    .table-wrapper { overflow-x: auto; margin-top: 10px; }
+    .ipv6-cell { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
     .cbi-section-actions { margin-top: 15px; }
     .cbi-section-actions button { margin-right: 10px; }
 </style>

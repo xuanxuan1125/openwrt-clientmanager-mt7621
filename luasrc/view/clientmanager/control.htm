@@ -208,7 +208,7 @@
 //<![CDATA[
     function unblockDevice(mac) {
         if (confirm('<%:Unblock device%> ' + mac + '?')) {
-            new XHR().post('<%=url("admin/network/clientmanager/api/unblock")%>', {
+            new XHR().post('<%=url("admin/services/clientmanager/api/unblock")%>', {
                 'mac': mac
             }, function(xhr, data) {
                 var result = JSON.parse(xhr.responseText);
@@ -224,7 +224,7 @@
 
     function disallowDevice(mac) {
         if (confirm('<%:Remove device from allowed list%> ' + mac + '?')) {
-            new XHR().post('<%=url("admin/network/clientmanager/api/unblock")%>', {
+            new XHR().post('<%=url("admin/services/clientmanager/api/unblock")%>', {
                 'mac': mac
             }, function(xhr, data) {
                 var result = JSON.parse(xhr.responseText);
@@ -239,7 +239,7 @@
 
     function removeLimit(mac) {
         if (confirm('<%:Remove speed limit for%> ' + mac + '?')) {
-            new XHR().post('<%=url("admin/network/clientmanager/api/limit")%>', {
+            new XHR().post('<%=url("admin/services/clientmanager/api/limit")%>', {
                 'mac': mac,
                 'download': '0',
                 'upload': '0'
@@ -257,7 +257,7 @@
 
     function deleteSchedule(mac) {
         if (confirm('<%:Delete schedule for%> ' + mac + '?')) {
-            new XHR().post('<%=url("admin/network/clientmanager/api/schedule")%>', {
+            new XHR().post('<%=url("admin/services/clientmanager/api/schedule")%>', {
                 'action_type': 'delete',
                 'mac': mac
             }, function(xhr, data) {

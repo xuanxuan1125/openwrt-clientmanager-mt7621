@@ -3,8 +3,13 @@
 # Usage: clientmanager-block.sh <mac_address> [action]
 # Actions: block, unblock, check, restore
 
-MAC="$1"
-ACTION="${2:-block}"
+if [ "$1" = "restore" ]; then
+    ACTION="restore"
+    MAC=""
+else
+    MAC="$1"
+    ACTION="${2:-block}"
+fi
 
 if [ -n "$MAC" ]; then
     if ! echo "$MAC" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'; then
@@ -19,24 +24,52 @@ get_ip_by_mac() {
     cat /proc/net/arp 2>/dev/null | grep -i "$mac" | awk '{print $1}' | head -1
 }
 
+ensure_block_chain() {
+    if ! iptables -L CLIENTMGR_BLOCK -n >/dev/null 2>&1; then
+        iptables -N CLIENTMGR_BLOCK 2>/dev/null
+        iptables -I FORWARD 1 -j CLIENTMGR_BLOCK 2>/dev/null
+        iptables -I INPUT 1 -j CLIENTMGR_BLOCK 2>/dev/null
+    fi
+}
+
+is_protected_target() {
+    local mac="$1"
+    local ip="$2"
+
+    [ "$mac" = "A0:36:BC:D2:36:0F" ] && return 0
+    [ "$ip" = "192.168.6.237" ] && return 0
+    [ "$ip" = "192.168.6.1" ] && return 0
+    [ "$ip" = "192.168.8.1" ] && return 0
+
+    return 1
+}
+
 block_device() {
     local mac="$1"
     local ip=$(get_ip_by_mac "$mac")
 
-    if iptables -C FORWARD -m mac --mac-source "$mac" -j DROP 2>/dev/null; then
+    if is_protected_target "$mac" "$ip"; then
+        echo "Error: Cannot block protected management computer or gateway ($mac / $ip)"
+        return 1
+    fi
+
+    ensure_block_chain
+
+    if iptables -C CLIENTMGR_BLOCK -m mac --mac-source "$mac" -j DROP 2>/dev/null; then
         echo "Device $mac is already blocked"
         return 0
     fi
 
-    iptables -I FORWARD -m mac --mac-source "$mac" -j DROP
-    iptables -I INPUT -m mac --mac-source "$mac" -j DROP
+    iptables -I CLIENTMGR_BLOCK 1 -m mac --mac-source "$mac" -j DROP 2>/dev/null
 
     if [ -n "$ip" ]; then
-        iptables -I FORWARD -s "$ip" -j DROP
-        iptables -I FORWARD -d "$ip" -j DROP
+        iptables -I CLIENTMGR_BLOCK 1 -s "$ip" -j DROP 2>/dev/null
+        iptables -I CLIENTMGR_BLOCK 1 -d "$ip" -j DROP 2>/dev/null
     fi
 
-    if ! echo "$mac" | grep -qi "^[0-9a-f]" || [ -z "$(uci get_list clientmanager.global.blocked 2>/dev/null | grep -i "$mac")" ]; then
+    # Update UCI list
+    local existing=$(uci get_list clientmanager.global.blocked 2>/dev/null | grep -i "$mac")
+    if [ -z "$existing" ]; then
         uci add_list clientmanager.global.blocked="$mac"
         uci commit clientmanager
     fi
@@ -49,12 +82,13 @@ unblock_device() {
     local mac="$1"
     local ip=$(get_ip_by_mac "$mac")
 
-    iptables -D FORWARD -m mac --mac-source "$mac" -j DROP 2>/dev/null
-    iptables -D INPUT -m mac --mac-source "$mac" -j DROP 2>/dev/null
+    ensure_block_chain
+
+    iptables -D CLIENTMGR_BLOCK -m mac --mac-source "$mac" -j DROP 2>/dev/null
 
     if [ -n "$ip" ]; then
-        iptables -D FORWARD -s "$ip" -j DROP 2>/dev/null
-        iptables -D FORWARD -d "$ip" -j DROP 2>/dev/null
+        iptables -D CLIENTMGR_BLOCK -s "$ip" -j DROP 2>/dev/null
+        iptables -D CLIENTMGR_BLOCK -d "$ip" -j DROP 2>/dev/null
     fi
 
     uci del_list clientmanager.global.blocked="$mac" 2>/dev/null
@@ -66,8 +100,9 @@ unblock_device() {
 
 check_device() {
     local mac="$1"
+    ensure_block_chain
 
-    if iptables -C FORWARD -m mac --mac-source "$mac" -j DROP 2>/dev/null; then
+    if iptables -C CLIENTMGR_BLOCK -m mac --mac-source "$mac" -j DROP 2>/dev/null; then
         echo "blocked"
     else
         echo "unblocked"
@@ -76,19 +111,22 @@ check_device() {
 }
 
 restore_rules() {
+    ensure_block_chain
     local blocked_list=$(uci get_list clientmanager.global.blocked 2>/dev/null)
 
     for mac in $blocked_list; do
         [ -z "$mac" ] && continue
+        local ip=$(get_ip_by_mac "$mac")
 
-        if ! iptables -C FORWARD -m mac --mac-source "$mac" -j DROP 2>/dev/null; then
-            iptables -I FORWARD -m mac --mac-source "$mac" -j DROP
-            iptables -I INPUT -m mac --mac-source "$mac" -j DROP
+        if is_protected_target "$mac" "$ip"; then
+            continue
+        fi
 
-            local ip=$(get_ip_by_mac "$mac")
+        if ! iptables -C CLIENTMGR_BLOCK -m mac --mac-source "$mac" -j DROP 2>/dev/null; then
+            iptables -I CLIENTMGR_BLOCK 1 -m mac --mac-source "$mac" -j DROP 2>/dev/null
             if [ -n "$ip" ]; then
-                iptables -I FORWARD -s "$ip" -j DROP 2>/dev/null
-                iptables -I FORWARD -d "$ip" -j DROP 2>/dev/null
+                iptables -I CLIENTMGR_BLOCK 1 -s "$ip" -j DROP 2>/dev/null
+                iptables -I CLIENTMGR_BLOCK 1 -d "$ip" -j DROP 2>/dev/null
             fi
         fi
     done

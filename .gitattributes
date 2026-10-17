@@ -1,0 +1,19 @@
+# Auto detect text files and perform LF normalization
+* text=auto eol=lf
+
+# Force Linux LF line endings for all scripts and configs
+*.sh text eol=lf
+*.lua text eol=lf
+*.htm text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.po text eol=lf
+*.py text eol=lf
+Makefile text eol=lf
+clientmanager text eol=lf
+luci-clientmanager text eol=lf
+
+# Binary files
+*.ipk binary
+*.lmo binary
+*.tar.gz binary

@@ -14,7 +14,7 @@ PKG_MAINTAINER:=Your Name <your.email@example.com>
 PKG_LICENSE:=Apache-2.0
 
 LUCI_TITLE:=LuCI Client Manager - Network Client Management
-LUCI_DEPENDS:=+luci-base +luci-compat +iptables +ip6tables +kmod-nft-netdev
+LUCI_DEPENDS:=+luci-base +luci-compat +iptables +ip6tables
 LUCI_PKGARCH:=all
 
 define Package/$(PKG_NAME)/conffiles
