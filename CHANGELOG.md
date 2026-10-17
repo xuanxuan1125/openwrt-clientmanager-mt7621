@@ -2,6 +2,14 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 / OpenWrt 22.03 Lua LuCI environment will be documented in this file.
 
+## [1.1.0-2] - 2026-10-17 (Chinese Encoding & LMO Compiler Fix)
+
+### Fixed
+- **PO-to-LMO Compiler Double UTF-8 Decoding**:
+  - Fixed erroneous `encode('utf-8').decode('unicode_escape')` sequence in `scripts/convert_po.py` that corrupted multi-byte UTF-8 Chinese characters into Latin-1 Mojibake.
+  - Implemented safe C-escape parser (`unescape_po`) for standard escape sequences (`\n`, `\t`, `\r`, `\"`, `\\`), strictly preserving multi-byte UTF-8 character integrity.
+  - Recompiled `po/zh-cn/clientmanager.zh-cn.lmo` with clean 140 entries (4,700 bytes), fully restoring proper Chinese rendering across all LuCI templates (Access Control, Settings, Statistics, and Overview).
+
 ## [1.1.0-1] - 2026-10-17 (QoS Speed Limit & Selective Flow Offload Release)
 
 ### Added

@@ -40,6 +40,21 @@ def sfh_hash(data):
     hash_val = (hash_val + (hash_val >> 6)) & 0xFFFFFFFF
     return hash_val
 
+def unescape_po(s):
+    """
+    Safely unescape standard C-escapes in PO strings (\\n, \\t, \\r, \\", \\\\)
+    without corrupting UTF-8 multibyte characters.
+    """
+    def repl(m):
+        c = m.group(1)
+        if c == 'n': return '\n'
+        elif c == 't': return '\t'
+        elif c == 'r': return '\r'
+        elif c == '"': return '"'
+        elif c == '\\': return '\\'
+        return c
+    return re.sub(r'\\([ntr"\\])', repl, s)
+
 def parse_po(po_path):
     with open(po_path, 'r', encoding='utf-8') as f:
         lines = f.readlines()
@@ -52,6 +67,8 @@ def parse_po(po_path):
 
     for line in lines:
         line = line.strip()
+        if line.startswith('#'):
+            continue
         if line.startswith('msgid '):
             if cur_msgid and cur_msgstr:
                 entries.append((cur_msgid, cur_msgstr))
@@ -89,16 +106,15 @@ def po2lmo(po_path, lmo_path):
     for msgid, msgstr in entries:
         if not msgid or not msgstr:
             continue
-        # Unescape escaped characters like \n, \", etc.
-        msgid = msgid.encode('utf-8').decode('unicode_escape')
-        msgstr = msgstr.encode('utf-8').decode('unicode_escape')
-        val_bytes = msgstr.encode('utf-8')
+        msgid_clean = unescape_po(msgid)
+        msgstr_clean = unescape_po(msgstr)
+        val_bytes = msgstr_clean.encode('utf-8')
         offset = len(data_bytes)
         length = len(val_bytes)
         data_bytes.extend(val_bytes)
         pad = (4 - (len(data_bytes) % 4)) % 4
         data_bytes.extend(b'\x00' * pad)
-        key_hash = sfh_hash(msgid)
+        key_hash = sfh_hash(msgid_clean)
         table.append((key_hash, 1, offset, length))
 
     table.sort(key=lambda x: x[0])
@@ -112,6 +128,9 @@ def po2lmo(po_path, lmo_path):
     print(f"Compiled {po_path} -> {lmo_path} ({len(table)} entries, {len(data_bytes)} bytes)")
 
 if __name__ == '__main__':
+    if len(sys.argv) < 3:
+        print("Usage: convert_po.py <input.po> <output.lmo>")
+        sys.exit(1)
     po_file = sys.argv[1]
     lmo_file = sys.argv[2]
     po2lmo(po_file, lmo_file)

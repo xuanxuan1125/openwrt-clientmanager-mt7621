@@ -17,7 +17,7 @@ DIST_DIR = os.path.join(REPO_ROOT, "dist")
 os.makedirs(DIST_DIR, exist_ok=True)
 
 PKG_NAME = "luci-app-clientmanager"
-PKG_VER = "1.1.0-1"
+PKG_VER = "1.1.0-2"
 PKG_ARCH = "all"
 OUTPUT_IPK = os.path.join(DIST_DIR, f"{PKG_NAME}_{PKG_VER}_{PKG_ARCH}.ipk")
 

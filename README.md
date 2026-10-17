@@ -3,7 +3,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Target: OpenWrt 22.03](https://img.shields.io/badge/OpenWrt-22.03.0--rc5-green.svg)]()
 [![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
-[![Version: 1.1.0-1](https://img.shields.io/badge/Version-1.1.0--1-brightgreen.svg)]()
+[![Version: 1.1.0-2](https://img.shields.io/badge/Version-1.1.0--2-brightgreen.svg)]()
 [![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
 
 本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 路由器及 **OpenWrt 22.03.0-rc5 (传统 Lua LuCI 架构 + Argon 主题)** 定制优化的客户端管理插件正式版。
@@ -23,8 +23,8 @@
 
 - **上游溯源**: 基于 [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager) (`62a3e06`) 深度适配与修复
 - **正式版本**: `1.1.0`
-- **软件包修订号**: `1`
-- **完整 IPK 版本**: `1.1.0-1`
+- **软件包修订号**: `2`
+- **完整 IPK 版本**: `1.1.0-2`
 - **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127, mipsel_24kc)
 - **LuCI 架构**: 传统 Lua 模板架构 (`.htm` 渲染，非 ucode `.ut`)
 - **硬件加速兼容性**: 首创 MT7621 选择性 Flow Offload 硬件卸载排除机制，实现单设备独立 QoS 限速与非限速终端千兆 PPE ASIC 硬件直转完美共存
@@ -136,9 +136,9 @@ python scripts/build_ipk.py
 将 `dist/` 中的 IPK 上传至路由器并安装：
 
 ```bash
-scp dist/luci-app-clientmanager_1.1.0-1_all.ipk root@192.168.6.1:/tmp/
+scp dist/luci-app-clientmanager_1.1.0-2_all.ipk root@192.168.6.1:/tmp/
 ssh root@192.168.6.1
-opkg install /tmp/luci-app-clientmanager_1.1.0-1_all.ipk
+opkg install /tmp/luci-app-clientmanager_1.1.0-2_all.ipk
 ```
 
 安装完成后，在浏览器访问路由器管理页面的 **「服务」->「客户端管理」** 即可。
@@ -147,7 +147,7 @@ opkg install /tmp/luci-app-clientmanager_1.1.0-1_all.ipk
 
 ```bash
 # 升级安装
-opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-1_all.ipk
+opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-2_all.ipk
 
 # 清理 LuCI 缓存并重启服务
 rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
@@ -160,6 +160,7 @@ rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
 
 | 文件名 | SHA256 校验和 | 大小 |
 | :--- | :--- | :--- |
+| `luci-app-clientmanager_1.1.0-2_all.ipk` | `cdc9e0df73518a080ef2360038e3563552d00ad75dbf6ceb19eab4cd491f7ed3` | 34,550 Bytes |
+| `luci-app-clientmanager_1.1.0-2_all.ipk.sha256` | `e4afbba47e65541a4f0b184c125fe8c88889a4eaa2e88e57c53855aec412d024` | 106 Bytes |
 | `luci-app-clientmanager_1.1.0-1_all.ipk` | `29ed232d1fbd036e942b414cdc5c4c3777d8fd1f150d5a890c9e1fa34b36c285` | 34,769 Bytes |
-| `luci-app-clientmanager_1.1.0-1_all.ipk.sha256` | `a878b8cf9514849a97d6bb8458948b8ae24f66c01b98cdefaad37b271bdd1124` | 106 Bytes |
 
