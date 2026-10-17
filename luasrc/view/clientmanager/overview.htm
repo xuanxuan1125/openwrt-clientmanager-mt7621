@@ -9,12 +9,20 @@
     <div class="cbi-section">
         <div class="overview-summary">
             <div class="stat-card">
-                <div class="stat-title"><%:全部设备%></div>
+                <div class="stat-title"><%:全部已知设备%></div>
                 <div class="stat-value" id="total-count"><%=total_devices%></div>
             </div>
             <div class="stat-card">
                 <div class="stat-title"><%:在线设备%></div>
-                <div class="stat-value success-text" id="online-count">-</div>
+                <div class="stat-value success-text" id="online-count"><%=online_devices or 0%></div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title"><%:离线设备%></div>
+                <div class="stat-value warning-text" id="offline-count"><%=offline_devices or 0%></div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title"><%:已阻断设备%></div>
+                <div class="stat-value error-text" id="blocked-count"><%=blocked_devices or 0%></div>
             </div>
             <div class="stat-card">
                 <div class="stat-title"><%:全网下行速率%></div>
@@ -23,10 +31,6 @@
             <div class="stat-card">
                 <div class="stat-title"><%:全网上行速率%></div>
                 <div class="stat-value speed-ul" id="total-ul-speed">0 B/s</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-title"><%:已阻断设备%></div>
-                <div class="stat-value error-text" id="blocked-count">-</div>
             </div>
         </div>
 
@@ -73,7 +77,15 @@
                         <td class="cbi-section-table-cell speed-cell speed-ul" id="ul-<%=pcdata(device.mac:upper():gsub(':', ''))%>">↑ 0 B/s</td>
                         <td class="cbi-section-table-cell traffic-cell" id="tdl-<%=pcdata(device.mac:upper():gsub(':', ''))%>"><%=pcdata(string.format('%.2f MB', (device.total_download or 0)/1048576))%></td>
                         <td class="cbi-section-table-cell traffic-cell" id="tul-<%=pcdata(device.mac:upper():gsub(':', ''))%>"><%=pcdata(string.format('%.2f MB', (device.total_upload or 0)/1048576))%></td>
-                        <td class="cbi-section-table-cell limit-cell"><span class="badge info"><%=pcdata(device.limit_str)%></span></td>
+                        <td class="cbi-section-table-cell limit-cell">
+                            <% if device.limit_str:find("未生效") then %>
+                                <span class="badge warning" title="<%:限速配置已保存至 UCI，但当前处于安全模式，内核限速未启用（保留生产网络拓扑稳定）%>"><%=pcdata(device.limit_str)%></span>
+                            <% elseif device.limit_str:find("生效") then %>
+                                <span class="badge success"><%=pcdata(device.limit_str)%></span>
+                            <% else %>
+                                <span class="badge info"><%=pcdata(device.limit_str)%></span>
+                            <% end %>
+                        </td>
                         <td class="cbi-section-table-cell block-status-cell">
                             <% if device.blocked then %>
                                 <span class="label error"><%:已阻断%></span>
@@ -267,7 +279,7 @@
         }, function(xhr, data) {
             var result = JSON.parse(xhr.responseText);
             if (result.success) {
-                alert('<%:限速配置已保存 (当前安全模式：保留网络拓扑稳定)%>');
+                alert(result.message || '<%:限速配置已保存 (未生效：当前系统处于安全保护模式，保留生产网络拓扑稳定)%>');
                 location.reload();
             } else {
                 alert('<%:保存限速失败%>: ' + (result.message || result.error || ''));

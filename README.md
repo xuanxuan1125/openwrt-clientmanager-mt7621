@@ -22,7 +22,7 @@
 
 - **上游项目**: [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager)
 - **基线 Commit**: `62a3e06cfd5aba41b912efab91fa0b5c39f6436c`
-- **定制版本号**: `1.1.0-1-mt7621`
+- **定制版本号**: `1.1.0-2-mt7621`
 - **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127)
 - **LuCI 架构**: 传统 Lua 模板架构 (`.htm` 渲染，非 ucode `.ut`)
 
@@ -30,22 +30,26 @@
 
 ## 二、定制修复与核心改进
 
-1. **上下行流量计数器彻底解耦**:
-   - 上游在 `clientmanager-traffic.sh` 中对下载和上传使用了同一条 iptables MAC 规则读取计数，导致上传和下载流量相互覆盖、读数失真。
-   - 本版本彻底重写为双独立链机制：`CM_DL_<mac>` (目的地址匹配) 与 `CM_UL_<mac>` (源地址匹配)，实现精准独立的 RX/TX 统计。
-2. **LuCI 路由与 AJAX 404 修复**:
-   - 上游代码中前端模板发出的 XHR 请求为 `/admin/network/clientmanager/api/*`，而控制器实际注册在 `/admin/services/clientmanager`（LuCI「服务」菜单），导致全量 AJAX 报 404。
-   - 本版本将所有前端模板统一收敛至标准「服务」路由，并在 Lua 控制器中补充了 `/admin/network/` 别名向后兼容。
-3. **OpenWrt 原生 IPK 打包规范**:
-   - 解决了上游使用 Debian `ar` 归档格式在部分 OpenWrt 上被 opkg 报错 `Malformed package file` 的问题，采用标准 OpenWrt `tar.gz` 封包规范（包含 `./debian-binary`、`./data.tar.gz`、`./control.tar.gz`）。
-4. **LF 换行符严格规范化**:
-   - 修复了上游 Shell 脚本包含 Windows CRLF 换行符导致在 OpenWrt Busybox 下报 `\r: not found` 执行异常的问题，全量强制为 Unix LF。
-5. **管理端防死锁硬编码白名单**:
-   - 核心阻断逻辑加入管理员设备硬保护，防止手抖或异常规则将当前管理 PC 及网关阻断。
-6. **OUI 厂商数据库补充**:
-   - 针对 MT7621 常见外接及常用网卡，在 `oui.txt` 中补齐了 `A0-36-BC Realtek` 等厂商识别条目。
-7. **中文本地化集成**:
-   - 包含完整的 Chinese translation (`po/zh-cn/clientmanager.po`) 并通过纯 Python 编译器预生成 `.lmo` 二进制，开箱即用。
+1. **WAN 与上游网关自动过滤排除 (1.1.0-2)**:
+   - 动态识别网络拓扑与上游网关（`192.168.8.1`、`192.168.8.111`、`wan` 接口、路由器本机 IP），在控制器、流量采集与看门狗端全面屏蔽，杜绝 WAN 设备误报为内网在线终端。
+2. **基于 MAC 唯一性去重与链路本地 (169.254.x.x) 规范化 (1.1.0-2)**:
+   - 彻底解决同一移动终端因 DHCP 租约与链路本地探测出现双行记录的问题，优先绑定主 LAN 子网 IP，避免流量计数被覆盖。
+3. **免疫 Flow Offloading 的硬件驱动级实时测速 (1.1.0-2)**:
+   - 攻克 MT7621 软硬件流量加速 (PPE / `nft_flow_offload`) 导致 Netfilter FORWARD 链实时网速恒为 `0 B/s` 的痛点；直连 Wi-Fi 芯片驱动级硬件计数器（`iw station dump`），并结合 IPv4/IPv6 Netfilter 链在 RAM 中毫秒级差分计算，实现超低延迟、真实网速呈现且零 Flash 磨损。
+4. **在线状态精准判决与多维看板统计 (1.1.0-2)**:
+   - 摒弃陈旧的 ARP 缓存标志轮询，融合 Wi-Fi 关联活跃度与邻居可达性验证，准确统计已知、在线、离线与阻断设备总数。
+5. **安全模式限速状态透明化与网络拓扑保护 (1.1.0-2)**:
+   - 严格分离“配置保存”与“内核生效”，在概览与控制界面以明确的黄色状态标签展示“已保存 (未生效 - 保护模式)”，杜绝破坏生产 `br-lan` 根 qdisc。
+6. **上下行流量计数器彻底解耦与 IPv6 审计补齐**:
+   - 彻底重写双独立链机制：`CM_DL_<mac>` 与 `CM_UL_<mac>`，并补齐 IPv6 `ip6tables` 统计链，杜绝双向流量互相覆盖。
+7. **LuCI 路由与 AJAX 404 修复**:
+   - 统一收敛至标准「服务」路由，并在 Lua 控制器中补充了 `/admin/network/` 别名向后兼容。
+8. **OpenWrt 原生 IPK 打包规范**:
+   - 采用标准 OpenWrt `tar.gz` 封包规范（包含 `./debian-binary`、`./data.tar.gz`、`./control.tar.gz`）。
+9. **管理端防死锁硬编码白名单**:
+   - 核心阻断逻辑加入管理员设备硬保护，防止误阻断当前管理 PC 及网关。
+10. **中文本地化集成**:
+    - 包含完整的 Chinese translation 并预生成 `.lmo` 二进制，开箱即用。
 
 ---
 

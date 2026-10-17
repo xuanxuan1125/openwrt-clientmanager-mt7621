@@ -111,7 +111,24 @@ check_new_devices() {
     local known_devices_file="$DATA_DIR/known_devices.list"
     touch "$known_devices_file"
 
+    local wan_ips="192.168.8.1 192.168.8.111 192.168.6.1 127.0.0.1"
+    local gw=$(ip -4 route show default 2>/dev/null | awk '{print $3}' | head -1)
+    [ -n "$gw" ] && wan_ips="$wan_ips $gw"
+
     while read -r line; do
+        local iface=$(echo "$line" | awk '{print $6}')
+        [ "$iface" = "wan" ] || [ "$iface" = "eth0" ] && continue
+
+        local ip=$(echo "$line" | awk '{print $1}')
+        local is_wan=0
+        for wip in $wan_ips; do
+            if [ "$ip" = "$wip" ]; then
+                is_wan=1
+                break
+            fi
+        done
+        [ "$is_wan" -eq 1 ] && continue
+
         local mac=$(echo "$line" | awk '{print $4}')
         [ -z "$mac" ] || [ "$mac" = "00:00:00:00:00:00" ] && continue
         ! echo "$mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' && continue
@@ -121,7 +138,6 @@ check_new_devices() {
         if ! grep -qi "^${mac_upper}$" "$known_devices_file" 2>/dev/null; then
             echo "$mac_upper" >> "$known_devices_file"
 
-            local ip=$(echo "$line" | awk '{print $1}')
             local hostname=$(grep -i "$mac_upper" /tmp/dhcp.leases 2>/dev/null | awk '{print $4}')
 
             local log_line="$(date '+%Y-%m-%d %H:%M:%S')|new_device|$mac_upper|${hostname:-Unknown}"

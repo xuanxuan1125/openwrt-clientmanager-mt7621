@@ -17,7 +17,7 @@ DIST_DIR = os.path.join(REPO_ROOT, "dist")
 os.makedirs(DIST_DIR, exist_ok=True)
 
 PKG_NAME = "luci-app-clientmanager"
-PKG_VER = "1.1.0-1"
+PKG_VER = "1.1.0-2"
 PKG_ARCH = "all"
 OUTPUT_IPK = os.path.join(DIST_DIR, f"{PKG_NAME}_{PKG_VER}_{PKG_ARCH}.ipk")
 
@@ -118,6 +118,11 @@ if [ -z "${IPKG_INSTROOT}" ]; then
     iptables -D FORWARD -j CLIENTMGR_ACCT 2>/dev/null
     iptables -F CLIENTMGR_ACCT 2>/dev/null
     iptables -X CLIENTMGR_ACCT 2>/dev/null
+    which ip6tables >/dev/null 2>&1 && {
+        ip6tables -D FORWARD -j CLIENTMGR_ACCT 2>/dev/null
+        ip6tables -F CLIENTMGR_ACCT 2>/dev/null
+        ip6tables -X CLIENTMGR_ACCT 2>/dev/null
+    }
     iptables -D FORWARD -j CLIENTMGR_BLOCK 2>/dev/null
     iptables -D INPUT -j CLIENTMGR_BLOCK 2>/dev/null
     iptables -F CLIENTMGR_BLOCK 2>/dev/null

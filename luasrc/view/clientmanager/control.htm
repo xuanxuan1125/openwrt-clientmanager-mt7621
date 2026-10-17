@@ -108,6 +108,7 @@
                         <th class="cbi-section-table-cell"><%:MAC Address%></th>
                         <th class="cbi-section-table-cell"><%:Download Limit%></th>
                         <th class="cbi-section-table-cell"><%:Upload Limit%></th>
+                        <th class="cbi-section-table-cell"><%:Status%></th>
                         <th class="cbi-section-table-cell"><%:Actions%></th>
                     </tr>
                 </thead>
@@ -133,6 +134,9 @@
                             <% end %>
                         </td>
                         <td class="cbi-section-table-cell">
+                            <span class="label warning" title="<%:Safe mode: speed limit configuration saved to UCI, tc qdisc unchanged to preserve network stability%>"><%:Saved (Inactive)%></span>
+                        </td>
+                        <td class="cbi-section-table-cell">
                             <button class="btn cbi-button cbi-button-negative" onclick="removeLimit('<%=pcdata(mac)%>')">
                                 <%:Remove Limit%>
                             </button>
@@ -142,7 +146,7 @@
                     end %>
                     <% if not has_limited then %>
                     <tr class="cbi-section-table-row">
-                        <td colspan="4" class="cbi-section-table-cell" style="text-align:center;"><%:No speed limited devices%></td>
+                        <td colspan="5" class="cbi-section-table-cell" style="text-align:center;"><%:No speed limited devices%></td>
                     </tr>
                     <% end %>
                 </tbody>

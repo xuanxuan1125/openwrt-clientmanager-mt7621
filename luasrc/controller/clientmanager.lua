@@ -98,9 +98,26 @@ end
 
 function action_overview()
 	local devices = get_connected_devices()
+	local online_count = 0
+	local offline_count = 0
+	local blocked_count = 0
+	for _, dev in ipairs(devices) do
+		if dev.online then
+			online_count = online_count + 1
+		else
+			offline_count = offline_count + 1
+		end
+		if dev.blocked then
+			blocked_count = blocked_count + 1
+		end
+	end
+
 	luci.template.render("clientmanager/overview", {
 		devices = devices,
-		total_devices = #devices
+		total_devices = #devices,
+		online_devices = online_count,
+		offline_devices = offline_count,
+		blocked_devices = blocked_count
 	})
 end
 
@@ -164,10 +181,20 @@ end
 function api_devices()
 	luci.http.prepare_content("application/json")
 	local devices = get_connected_devices()
+	local online_count = 0
+	local offline_count = 0
+	local blocked_count = 0
+	for _, dev in ipairs(devices) do
+		if dev.online then online_count = online_count + 1 else offline_count = offline_count + 1 end
+		if dev.blocked then blocked_count = blocked_count + 1 end
+	end
 	luci.http.write_json({
 		success = true,
 		devices = devices,
-		total = #devices
+		total = #devices,
+		online = online_count,
+		offline = offline_count,
+		blocked = blocked_count
 	})
 end
 
@@ -251,11 +278,12 @@ function api_limit_speed()
 	local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh %s %s %s 2>&1" % {
 		mac_quote(mac), download, upload
 	})
-	local success = (result:find("applied") ~= nil or result:find("removed") ~= nil)
+	local success = (result:find("applied") ~= nil or result:find("removed") ~= nil or result:find("saved") ~= nil)
 
 	http.write_json({
 		success = success,
-		message = success and "Speed limit saved" or "Failed to save speed limit"
+		active = false,
+		message = success and "限速配置已保存（未生效：系统当前处于安全模式，保留生产网络拓扑稳定）" or "保存限速配置失败"
 	})
 end
 
@@ -440,30 +468,253 @@ function api_connection_history()
 	})
 end
 
+-- Helper to dynamically identify LAN bridge members and WAN exclusions
+local function get_network_topology()
+	local nixio = require("nixio")
+	local fs = nixio.fs
+	local lan_devs = { ["br-lan"] = true }
+	local brif = fs.dir("/sys/class/net/br-lan/brif")
+	if brif then
+		for iface in brif do
+			lan_devs[iface] = true
+		end
+	end
+
+	local wan_ips = {
+		["192.168.8.1"] = true,
+		["192.168.8.111"] = true,
+		["192.168.6.1"] = true,
+		["127.0.0.1"] = true
+	}
+
+	local ubus = require("ubus").connect()
+	if ubus then
+		local wan_st = ubus:call("network.interface.wan", "status", {})
+		if wan_st then
+			if wan_st.route then
+				for _, r in ipairs(wan_st.route) do
+					if r.nexthop and r.nexthop ~= "0.0.0.0" then wan_ips[r.nexthop] = true end
+				end
+			end
+			if wan_st["ipv4-address"] then
+				for _, a in ipairs(wan_st["ipv4-address"]) do wan_ips[a.address] = true end
+			end
+			if wan_st.data and wan_st.data.dhcpserver then
+				wan_ips[wan_st.data.dhcpserver] = true
+			end
+		end
+		local lan_st = ubus:call("network.interface.lan", "status", {})
+		if lan_st and lan_st["ipv4-address"] then
+			for _, a in ipairs(lan_st["ipv4-address"]) do wan_ips[a.address] = true end
+		end
+		ubus:close()
+	end
+
+	return lan_devs, wan_ips
+end
+
 function api_realtime_speed()
 	local http = require("luci.http")
 	http.prepare_content("application/json")
 
-	local sys = require("luci.sys")
-	local result = sys.exec("/usr/libexec/clientmanager-traffic.sh realtime 2>/dev/null") or ""
+	local nixio = require("nixio")
+	local fs = nixio.fs
+	local cur_ts = os.time()
+	local prev_file = "/tmp/.clientmanager_speed_prev"
+
+	-- Read previous samples from RAM
+	local prev_data = {}
+	local pf = io.open(prev_file, "r")
+	if pf then
+		for line in pf:lines() do
+			local mac, dl, ul, ts = line:match("^(%S+)|(%d+)|(%d+)|(%d+)")
+			if mac then
+				prev_data[mac:lower()] = {
+					dl = tonumber(dl) or 0,
+					ul = tonumber(ul) or 0,
+					ts = tonumber(ts) or 0
+				}
+			end
+		end
+		pf:close()
+	end
+
+	local lan_devs, wan_ips = get_network_topology()
+
+	-- Read DHCP leases
+	local dhcp_info = {}
+	local df = io.open("/tmp/dhcp.leases", "r")
+	if df then
+		for line in df:lines() do
+			local ts, mac, ip, name = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+			if mac and ip and not wan_ips[ip] then
+				dhcp_info[mac:lower()] = {
+					ip = ip,
+					hostname = (name ~= "*" and name) or "Unknown",
+					expires = tonumber(ts) or 0
+				}
+			end
+		end
+		df:close()
+	end
+
+	-- Read Wi-Fi stations (hardware driver TX/RX bytes, immune to flow offload)
+	local wifi_stats = {}
+	for _, wlan in ipairs({"wlan0", "wlan1"}) do
+		local p = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
+		if p then
+			local cur_mac, cur_rx, cur_tx
+			for line in p:lines() do
+				local st = line:match("^Station%s+(%S+)")
+				if st then
+					if cur_mac then
+						wifi_stats[cur_mac:lower()] = { rx = cur_rx or 0, tx = cur_tx or 0 }
+					end
+					cur_mac = st
+					cur_rx = 0
+					cur_tx = 0
+				else
+					local rx = line:match("rx bytes:%s+(%d+)")
+					if rx then cur_rx = tonumber(rx) end
+					local tx = line:match("tx bytes:%s+(%d+)")
+					if tx then cur_tx = tonumber(tx) end
+				end
+			end
+			if cur_mac then
+				wifi_stats[cur_mac:lower()] = { rx = cur_rx or 0, tx = cur_tx or 0 }
+			end
+			p:close()
+		end
+	end
+
+	-- Read Netfilter counters for wired devices
+	local ipt_bytes = {}
+	local p_ipt = io.popen("iptables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null; ip6tables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null")
+	if p_ipt then
+		for line in p_ipt:lines() do
+			local pkts, bytes, target, prot, opt, inp, outp, src, dst, comment =
+				line:match("^%s*(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+/%*%s*(.-)%s*%*/")
+			if comment and bytes then
+				local b = tonumber(bytes) or 0
+				local dir, mac = comment:match("^CM6?_([DU]L)_(%S+)$")
+				if dir and mac then
+					local ml = mac:lower()
+					if not ipt_bytes[ml] then ipt_bytes[ml] = { dl = 0, ul = 0 } end
+					if dir == "DL" then
+						ipt_bytes[ml].dl = ipt_bytes[ml].dl + b
+					elseif dir == "UL" then
+						ipt_bytes[ml].ul = ipt_bytes[ml].ul + b
+					end
+				end
+			end
+		end
+		p_ipt:close()
+	end
+
+	-- Read cumulative database
+	local cumulative_db = {}
+	local tf = io.open("/etc/clientmanager/traffic.db", "r")
+	if tf then
+		for line in tf:lines() do
+			if not line:match("^#") and line:match("%S") then
+				local mac, ip, hname, dl, ul = line:match("^(%S+)|(%S+)|(%S+)|(%d+)|(%d+)")
+				if mac then
+					cumulative_db[mac:lower()] = {
+						download = tonumber(dl) or 0,
+						upload = tonumber(ul) or 0
+					}
+				end
+			end
+		end
+		tf:close()
+	end
 
 	local devices = {}
-	local timestamp = os.time()
-	if result ~= "" then
-		local json = require("luci.jsonc")
-		local data = json.parse(result)
-		if data and data.devices then
-			devices = data.devices
+	local seen_macs = {}
+	local cur_samples = {}
+
+	local af = io.open("/proc/net/arp", "r")
+	if af then
+		for line in af:lines() do
+			local ip, hw, flags, mac, mask, dev = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+			if mac and ip and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" then
+				local ml = mac:lower()
+				local dinfo = dhcp_info[ml] or {}
+				local host = dinfo.hostname or "Unknown"
+				local pref_ip = dinfo.ip or ip
+				if pref_ip:match("^169%.254") and not ip:match("^169%.254") then
+					pref_ip = ip
+				end
+
+				if not seen_macs[ml] then
+					seen_macs[ml] = true
+
+					-- Hardware Wi-Fi tx=download, rx=upload
+					local cur_dl = 0
+					local cur_ul = 0
+					if wifi_stats[ml] then
+						cur_dl = wifi_stats[ml].tx
+						cur_ul = wifi_stats[ml].rx
+					elseif ipt_bytes[ml] then
+						cur_dl = ipt_bytes[ml].dl
+						cur_ul = ipt_bytes[ml].ul
+					end
+
+					-- Real-time speed calculation
+					local dl_speed = 0
+					local ul_speed = 0
+					local pentry = prev_data[ml]
+					if pentry and pentry.ts > 0 then
+						local dt = cur_ts - pentry.ts
+						if dt > 0 and dt < 60 then
+							if cur_dl >= pentry.dl then
+								dl_speed = math.floor((cur_dl - pentry.dl) / dt)
+							else
+								dl_speed = math.floor(cur_dl / dt)
+							end
+							if cur_ul >= pentry.ul then
+								ul_speed = math.floor((cur_ul - pentry.ul) / dt)
+							else
+								ul_speed = math.floor(cur_ul / dt)
+							end
+						end
+					end
+
+					cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = cur_ts }
+
+					-- Cumulative traffic totals
+					local c_entry = cumulative_db[ml] or { download = 0, upload = 0 }
+					local tot_dl = math.max(c_entry.download, cur_dl)
+					local tot_ul = math.max(c_entry.upload, cur_ul)
+
+					table.insert(devices, {
+						mac = ml,
+						ip = pref_ip,
+						hostname = host,
+						download_speed = dl_speed,
+						upload_speed = ul_speed,
+						total_download = tot_dl,
+						total_upload = tot_ul
+					})
+				end
+			end
 		end
-		if data and data.timestamp then
-			timestamp = data.timestamp
+		af:close()
+	end
+
+	-- Save samples to RAM file
+	local cur_f = io.open(prev_file, "w")
+	if cur_f then
+		for ml, s in pairs(cur_samples) do
+			cur_f:write(string.format("%s|%d|%d|%d\n", ml, s.dl, s.ul, s.ts))
 		end
+		cur_f:close()
 	end
 
 	http.write_json({
 		success = true,
 		devices = devices,
-		timestamp = timestamp
+		timestamp = cur_ts
 	})
 end
 
@@ -481,40 +732,13 @@ function get_connected_devices()
 	local devices = {}
 	local sys = require("luci.sys")
 	local uci = require("luci.model.uci").cursor()
+	local nixio = require("nixio")
+	local fs = nixio.fs
 
 	local mode = uci:get("clientmanager", "global", "mode") or "blacklist"
+	local lan_devs, wan_ips = get_network_topology()
 
-	-- 1. DHCP leases
-	local leases_file = sys.exec("cat /tmp/dhcp.leases 2>/dev/null") or ""
-	local dhcp_leases = {}
-	for line in leases_file:gmatch("[^\r\n]+") do
-		local timestamp, mac, ip, name, id = line:match("^(%d+) (%S+) (%S+) (%S+) (%S+)")
-		if mac and ip then
-			dhcp_leases[mac:lower()] = {
-				ip = ip,
-				name = (name ~= "*" and name) or nil,
-				expires = tonumber(timestamp) or 0
-			}
-		end
-	end
-
-	-- 2. IPv6 neighbors
-	local ipv6_neighs = {}
-	local neigh_out = sys.exec("ip -6 neigh show dev br-lan 2>/dev/null") or ""
-	for line in neigh_out:gmatch("[^\r\n]+") do
-		if not line:find("FAILED") then
-			local ip6, mac = line:match("^(%S+)%s+.*lladdr%s+(%S+)")
-			if ip6 and mac then
-				local mac_l = mac:lower()
-				-- Prefer global unicast over link-local
-				if not ipv6_neighs[mac_l] or (ip6:match("^[23]") and not ipv6_neighs[mac_l]:match("^[23]")) then
-					ipv6_neighs[mac_l] = ip6
-				end
-			end
-		end
-	end
-
-	-- 3. Device aliases
+	-- 1. Device aliases
 	local aliases = {}
 	uci:foreach("clientmanager", "device", function(s)
 		if s.mac and s.alias and s.alias ~= "" then
@@ -522,7 +746,7 @@ function get_connected_devices()
 		end
 	end)
 
-	-- 4. Speed limits
+	-- 2. Speed limits
 	local limits = {}
 	uci:foreach("clientmanager", "limit", function(s)
 		if s.mac and s.mac ~= "" then
@@ -533,24 +757,20 @@ function get_connected_devices()
 		end
 	end)
 
-	-- 5. Blocked / Allowed lists
+	-- 3. Blocked / Allowed lists
 	local blocked_set = {}
 	local blocked_list = uci:get_list("clientmanager", "global", "blocked") or {}
 	for _, bmac in ipairs(blocked_list) do
-		if bmac and bmac ~= "" then
-			blocked_set[bmac:lower()] = true
-		end
+		if bmac and bmac ~= "" then blocked_set[bmac:lower()] = true end
 	end
 
 	local allowed_set = {}
 	local allowed_list = uci:get_list("clientmanager", "global", "allowed") or {}
 	for _, amac in ipairs(allowed_list) do
-		if amac and amac ~= "" then
-			allowed_set[amac:lower()] = true
-		end
+		if amac and amac ~= "" then allowed_set[amac:lower()] = true end
 	end
 
-	-- 6. Traffic database
+	-- 4. Traffic database
 	local traffic_db = {}
 	local tf = io.open("/etc/clientmanager/traffic.db", "r")
 	if tf then
@@ -568,63 +788,154 @@ function get_connected_devices()
 		tf:close()
 	end
 
-	-- 7. Parse ARP table
-	local arp_table = sys.exec("cat /proc/net/arp 2>/dev/null") or ""
+	-- 5. Master device map keyed by MAC (ensures 100% deduplication)
+	local dev_map = {}
 
-	for line in arp_table:gmatch("[^\r\n]+") do
-		local ip, hw_type, flags, mac, mask, device = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
-		if mac and mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and mac ~= "00:00:00:00:00:00" then
-			local mac_lower = mac:lower()
-			local dhcp_info = dhcp_leases[mac_lower] or {}
+	-- Add from DHCP leases
+	local leases_file = sys.exec("cat /tmp/dhcp.leases 2>/dev/null") or ""
+	for line in leases_file:gmatch("[^\r\n]+") do
+		local timestamp, mac, ip, name, id = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if mac and ip and not wan_ips[ip] then
+			local ml = mac:lower()
+			dev_map[ml] = {
+				mac = ml,
+				ip = ip,
+				hostname = (name ~= "*" and name) or nil,
+				expires = tonumber(timestamp) or 0,
+				online = false,
+				ipv6 = "-"
+			}
+		end
+	end
 
-			local is_online = (flags == "0x2" or flags == "0x6")
-
-			local hostname = aliases[mac_lower] or dhcp_info.name
-			if not hostname then
-				if validate_ip(ip) then
-					hostname = sys.exec("nslookup %s 127.0.0.1 2>/dev/null | grep 'name =' | head -1 | awk '{print $4}' | sed 's/\\.$//'" % { ip }) or ""
-					if hostname == "" then hostname = nil end
+	-- Add from Wi-Fi station table
+	for _, wlan in ipairs({"wlan0", "wlan1"}) do
+		local pf = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
+		if pf then
+			local cur_mac, cur_inact
+			for line in pf:lines() do
+				local st = line:match("^Station%s+(%S+)")
+				if st then
+					if cur_mac then
+						local ml = cur_mac:lower()
+						if not dev_map[ml] then
+							dev_map[ml] = { mac = ml, online = false, ipv6 = "-" }
+						end
+						dev_map[ml].is_wifi = true
+						dev_map[ml].interface = wlan
+						if cur_inact and cur_inact < 60000 then
+							dev_map[ml].online = true
+						end
+					end
+					cur_mac = st
+					cur_inact = nil
+				else
+					local inact = line:match("inactive time:%s+(%d+)%s+ms")
+					if inact then cur_inact = tonumber(inact) end
 				end
 			end
-
-			local oui = mac:sub(1, 8):gsub(":", "-"):upper()
-			local vendor = get_vendor_by_oui(oui, mac_lower)
-
-			local is_blocked = false
-			if mode == "whitelist" then
-				is_blocked = not allowed_set[mac_lower]
-			else
-				is_blocked = blocked_set[mac_lower] or false
+			if cur_mac then
+				local ml = cur_mac:lower()
+				if not dev_map[ml] then
+					dev_map[ml] = { mac = ml, online = false, ipv6 = "-" }
+				end
+				dev_map[ml].is_wifi = true
+				dev_map[ml].interface = wlan
+				if cur_inact and cur_inact < 60000 then
+					dev_map[ml].online = true
+				end
 			end
-
-			local limit_info = limits[mac_lower]
-			local limit_str = "未限速"
-			if limit_info and (limit_info.download > 0 or limit_info.upload > 0) then
-				limit_str = string.format("限速: ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
-			end
-
-			local tdata = traffic_db[mac_lower] or { download = 0, upload = 0 }
-			local ipv6_addr = ipv6_neighs[mac_lower] or "-"
-
-			table.insert(devices, {
-				mac = mac_lower,
-				ip = ip,
-				ipv6 = ipv6_addr,
-				hostname = hostname or "Unknown",
-				vendor = vendor,
-				interface = device or "br-lan",
-				online = is_online,
-				blocked = is_blocked,
-				limit_str = limit_str,
-				total_download = tdata.download,
-				total_upload = tdata.upload,
-				download_speed = 0,
-				upload_speed = 0,
-				last_seen = dhcp_info.expires and os.date("%Y-%m-%d %H:%M:%S", dhcp_info.expires) or "Unknown",
-				type = guess_device_type(vendor, hostname or ""),
-				mode = mode
-			})
+			pf:close()
 		end
+	end
+
+	-- Add from IPv4 / IPv6 neighbors on br-lan
+	local neigh_out = sys.exec("ip neigh show dev br-lan 2>/dev/null") or ""
+	for line in neigh_out:gmatch("[^\r\n]+") do
+		local ip, mac, state = line:match("^(%S+)%s+.*lladdr%s+(%S+)%s+(%S+)")
+		if mac and ip and not wan_ips[ip] then
+			local ml = mac:lower()
+			if not dev_map[ml] then
+				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-" }
+			end
+			if ip:find(":") then
+				if not dev_map[ml].ipv6 or dev_map[ml].ipv6 == "-" or (ip:match("^[23]") and not dev_map[ml].ipv6:match("^[23]")) then
+					dev_map[ml].ipv6 = ip
+				end
+			else
+				if not dev_map[ml].ip or dev_map[ml].ip == "-" or (dev_map[ml].ip:match("^169%.254") and not ip:match("^169%.254")) then
+					dev_map[ml].ip = ip
+				end
+			end
+			if state == "REACHABLE" or state == "DELAY" then
+				dev_map[ml].online = true
+			end
+		end
+	end
+
+	-- Add from ARP table on br-lan
+	local arp_table = sys.exec("cat /proc/net/arp 2>/dev/null") or ""
+	for line in arp_table:gmatch("[^\r\n]+") do
+		local ip, hw_type, flags, mac, mask, dev = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if mac and ip and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" then
+			local ml = mac:lower()
+			if not dev_map[ml] then
+				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-" }
+			end
+			if not dev_map[ml].ip or dev_map[ml].ip == "-" or (dev_map[ml].ip:match("^169%.254") and not ip:match("^169%.254")) then
+				dev_map[ml].ip = ip
+			end
+			-- Online only if verified active via WiFi or reachable neigh
+			if (flags == "0x2" or flags == "0x6") and (dev_map[ml].is_wifi or dev_map[ml].online) then
+				dev_map[ml].online = true
+			end
+		end
+	end
+
+	-- Format all devices into list
+	for ml, d in pairs(dev_map) do
+		local host = aliases[ml] or d.hostname
+		if not host and d.ip and d.ip ~= "-" and validate_ip(d.ip) then
+			host = sys.exec("nslookup %s 127.0.0.1 2>/dev/null | grep 'name =' | head -1 | awk '{print $4}' | sed 's/\\.$//'" % { d.ip }) or ""
+			if host == "" then host = nil end
+		end
+
+		local oui = ml:sub(1, 8):gsub(":", "-"):upper()
+		local vendor = get_vendor_by_oui(oui, ml)
+
+		local is_blocked = false
+		if mode == "whitelist" then
+			is_blocked = not allowed_set[ml]
+		else
+			is_blocked = blocked_set[ml] or false
+		end
+
+		local limit_info = limits[ml]
+		local limit_str = "未限速"
+		if limit_info and (limit_info.download > 0 or limit_info.upload > 0) then
+			limit_str = string.format("已保存 (未生效): ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
+		end
+
+		local tdata = traffic_db[ml] or { download = 0, upload = 0 }
+
+		table.insert(devices, {
+			mac = ml,
+			ip = d.ip or "-",
+			ipv6 = d.ipv6 or "-",
+			hostname = host or "Unknown",
+			vendor = vendor,
+			interface = d.interface or "br-lan",
+			online = d.online or false,
+			blocked = is_blocked,
+			limit_str = limit_str,
+			total_download = tdata.download,
+			total_upload = tdata.upload,
+			download_speed = 0,
+			upload_speed = 0,
+			last_seen = d.expires and os.date("%Y-%m-%d %H:%M:%S", d.expires) or "Unknown",
+			type = guess_device_type(vendor, host or ""),
+			mode = mode
+		})
 	end
 
 	table.sort(devices, function(a, b)
@@ -634,7 +945,7 @@ function get_connected_devices()
 		if a.blocked ~= b.blocked then
 			return not a.blocked
 		end
-		return a.ip < b.ip
+		return (a.ip or "") < (b.ip or "")
 	end)
 
 	return devices

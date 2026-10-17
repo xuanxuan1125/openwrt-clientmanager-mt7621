@@ -2,6 +2,28 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 / OpenWrt 22.03 Lua LuCI environment will be documented in this file.
 
+## [1.1.0-2-mt7621] - 2026-10-17
+
+### Fixed
+- **WAN & Upstream Gateway Auto-Exclusion**:
+  - Dynamically queries network topology (`ubus`, `ip route`, bridge ports) and filters out WAN devices (`wan`, `192.168.8.1`, `192.168.8.111`, `192.168.6.1`, `127.0.0.1`) across controller, traffic collector, watchdog, and UI overview.
+- **MAC-based Identity Deduplication & APIPA (169.254.x.x) Normalization**:
+  - Unified multi-IP records per physical device (e.g., dual-stack IPv4/IPv6, mobile phone link-local `169.254.132.98` alongside DHCP lease `192.168.6.203`).
+  - Prioritizes valid LAN subnet addresses and prevents duplicate rows or traffic counters being clobbered by link-local addresses.
+- **Flow Offload-Immune Real-Time Speed Monitoring**:
+  - Overcame MT7621 PPE hardware offloading and Linux `nft_flow_offload` bypassing Netfilter `FORWARD` chain (which caused real-time speeds to perpetually show `0 B/s`).
+  - Seamlessly integrates Wi-Fi driver hardware statistics (`iw dev wlanX station dump` rx/tx bytes) with Netfilter IPv4/IPv6 chains.
+  - Switched to millisecond-level RAM differential sampling (`/tmp/.clientmanager_speed_prev`), eliminating flash wear and dropping query latency from 4.0s to <100ms.
+- **Accurate Online Status Arbitration & Device Statistics**:
+  - Replaced stale ARP cache flag polling with active Wi-Fi association verification (`inactive_time < 60s`) and neighbor state checks (`REACHABLE`/`DELAY`).
+  - Added multi-dimensional dashboard overview counters: All Devices, Online, Offline, and Blocked.
+- **Safe Mode Speed Limit State Transparency**:
+  - Explicitly decoupled saved configuration from active kernel enforcement. Saved limits (such as legacy 2 kbps / 12 kbps) are displayed as `Saved (Inactive)` with tooltip explanations in both Overview and Access Control pages.
+  - Strictly preserves `br-lan` root qdisc, preventing production network disruption.
+- **Dual-Stack IPv6 Accounting & High-Performance Single-Pass Dump**:
+  - Added IPv6 global unicast (`2xxx`/`3xxx`) `ip6tables` accounting chains.
+  - Eliminated high-latency per-device command forks, slashing batch traffic collection time on MIPS architecture from 4.0s to under 100ms.
+
 ## [1.1.0-1-mt7621] - 2026-10-17
 
 ### Baseline
