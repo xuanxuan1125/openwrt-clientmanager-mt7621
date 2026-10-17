@@ -1,11 +1,12 @@
-# luci-app-clientmanager (MT7621 & OpenWrt 22.03 Lua LuCI 定制版)
+# luci-app-clientmanager (MT7621 & OpenWrt 22.03 Lua LuCI 正式版)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Target: OpenWrt 22.03](https://img.shields.io/badge/OpenWrt-22.03.0--rc5-green.svg)]()
 [![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
+[![Version: 1.0.0-1](https://img.shields.io/badge/Version-1.0.0--1-brightgreen.svg)]()
 [![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
 
-本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 路由器及 **OpenWrt 22.03.0-rc5 (传统 Lua LuCI 架构 + Argon 主题)** 定制优化的客户端管理插件。
+本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 路由器及 **OpenWrt 22.03.0-rc5 (传统 Lua LuCI 架构 + Argon 主题)** 定制优化的客户端管理插件正式版。
 
 ---
 
@@ -18,33 +19,36 @@
 
 ---
 
-## 一、上游溯源与版本基线
+## 一、项目基线与版本规范
 
-- **上游项目**: [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager)
-- **基线 Commit**: `62a3e06cfd5aba41b912efab91fa0b5c39f6436c`
-- **定制版本号**: `1.1.0-2-mt7621`
-- **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127)
+- **上游溯源**: 基于 [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager) (`62a3e06`) 深度适配与修复
+- **正式版本**: `1.0.0`
+- **软件包修订号**: `1`
+- **完整 IPK 版本**: `1.0.0-1`
+- **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127, mipsel_24kc)
 - **LuCI 架构**: 传统 Lua 模板架构 (`.htm` 渲染，非 ucode `.ut`)
+- **硬件加速兼容性**: 完美兼容 MT7621 PPE 硬件流量加速与 `nft_flow_offload`，保持千兆生产网络拓扑稳定
 
 ---
 
-## 二、定制修复与核心改进
+## 二、核心特性与修复记录
 
-1. **WAN 与上游网关自动过滤排除 (1.1.0-2)**:
+1. **WAN 与上游网关自动过滤排除**:
    - 动态识别网络拓扑与上游网关（`192.168.8.1`、`192.168.8.111`、`wan` 接口、路由器本机 IP），在控制器、流量采集与看门狗端全面屏蔽，杜绝 WAN 设备误报为内网在线终端。
-2. **基于 MAC 唯一性去重与链路本地 (169.254.x.x) 规范化 (1.1.0-2)**:
-   - 彻底解决同一移动终端因 DHCP 租约与链路本地探测出现双行记录的问题，优先绑定主 LAN 子网 IP，避免流量计数被覆盖。
-3. **免疫 Flow Offloading 的硬件驱动级实时测速 (1.1.0-2)**:
-   - 攻克 MT7621 软硬件流量加速 (PPE / `nft_flow_offload`) 导致 Netfilter FORWARD 链实时网速恒为 `0 B/s` 的痛点；直连 Wi-Fi 芯片驱动级硬件计数器（`iw station dump`），并结合 IPv4/IPv6 Netfilter 链在 RAM 中毫秒级差分计算，实现超低延迟、真实网速呈现且零 Flash 磨损。
-4. **在线状态精准判决与多维看板统计 (1.1.0-2)**:
-   - 摒弃陈旧的 ARP 缓存标志轮询，融合 Wi-Fi 关联活跃度与邻居可达性验证，准确统计已知、在线、离线与阻断设备总数。
-5. **安全模式限速状态透明化与网络拓扑保护 (1.1.0-2)**:
-   - 严格分离“配置保存”与“内核生效”，在概览与控制界面以明确的黄色状态标签展示“已保存 (未生效 - 保护模式)”，杜绝破坏生产 `br-lan` 根 qdisc。
-6. **上下行流量计数器彻底解耦与 IPv6 审计补齐**:
-   - 彻底重写双独立链机制：`CM_DL_<mac>` 与 `CM_UL_<mac>`，并补齐 IPv6 `ip6tables` 统计链，杜绝双向流量互相覆盖。
-7. **LuCI 路由与 AJAX 404 修复**:
+2. **基于 MAC 唯一性去重与链路本地 (169.254.x.x) 规范化**:
+   - 彻底解决移动终端因 DHCP 租约与链路本地探测广播产生多行重复记录的问题，优先绑定主 LAN 子网 IP，避免流量计数被覆盖。
+3. **免疫 Flow Offloading 的硬件驱动级实时测速**:
+   - 针对 MT7621 软硬件流量加速 (PPE / `nft_flow_offload`) 绕过 Netfilter `FORWARD` 链导致实时网速恒为 `0 B/s` 的问题，直连 Wi-Fi 芯片底层驱动硬件计数器（`iw dev <wlan> station dump`），并结合 IPv4/IPv6 Netfilter 链在 RAM 中毫秒级差分计算，实现超低延迟、真实网速呈现且零 Flash 磨损。
+4. **有线与无线数据源分离与单调累计计量**:
+   - 严格分离 Wi-Fi 芯片硬件计数器与有线以太网 Netfilter 计数器，彻底废除不合理的 `max()` 比较逻辑。
+   - 采用纯单调增量累加（Monotonic Deltas）写入数据库，设备重连或离线不会出现负数或虚假突发峰值。
+5. **完整覆盖 IPv6 隐私临时地址**:
+   - 在 `ip6tables` 中上行方向通过 MAC 地址匹配（`-m mac --mac-source`），全量覆盖终端生成的 RFC 4941 隐私扩展临时 IPv6 地址；下行方向匹配设备的所有活跃全局 IPv6 单播地址。
+6. **安全模式限速状态透明化与网络拓扑保护**:
+   - 严格分离“配置保存”与“内核生效”。由于 MT7621 开启硬件 PPE 加速且生产 `br-lan` 未配置 IFB 虚拟队列，不擅自修改生产网桥根 qdisc，在界面以明确黄色标签展示“已保存 (未生效 - 保护模式)”。
+7. **LuCI 路由与 AJAX 404 彻底修复**:
    - 统一收敛至标准「服务」路由，并在 Lua 控制器中补充了 `/admin/network/` 别名向后兼容。
-8. **OpenWrt 原生 IPK 打包规范**:
+8. **原生 OpenWrt IPK 打包规范**:
    - 采用标准 OpenWrt `tar.gz` 封包规范（包含 `./debian-binary`、`./data.tar.gz`、`./control.tar.gz`）。
 9. **管理端防死锁硬编码白名单**:
    - 核心阻断逻辑加入管理员设备硬保护，防止误阻断当前管理 PC 及网关。
@@ -57,7 +61,7 @@
 
 ```text
 luci-app-clientmanager/
-├── Makefile                                # OpenWrt SDK 编译配置文件
+├── Makefile                                # OpenWrt SDK 编译配置文件 (1.0.0-1)
 ├── LICENSE                                 # Apache-2.0 许可证
 ├── README.md                               # 本工程说明文档
 ├── CHANGELOG.md                            # 变更与修复日志
@@ -96,8 +100,8 @@ luci-app-clientmanager/
 │   ├── build_ipk.py                        # 跨平台纯 Python IPK 打包脚本
 │   └── convert_po.py                       # 纯 Python PO -> LMO 编译器
 └── dist/                                   # 归档发布产物
-    ├── luci-app-clientmanager_1.1.0-1_all.ipk
-    └── luci-app-clientmanager_1.1.0-1_all.ipk.sha256
+    ├── luci-app-clientmanager_1.0.0-1_all.ipk
+    └── luci-app-clientmanager_1.0.0-1_all.ipk.sha256
 ```
 
 ---
@@ -120,30 +124,40 @@ python scripts/build_ipk.py
 
 ## 五、安装与部署
 
-### 1. 使用预构建 IPK 安装（推荐）
+### 1. 使用预构建 IPK 安装
 
 将 `dist/` 中的 IPK 上传至路由器并安装：
 
 ```bash
-scp dist/luci-app-clientmanager_1.1.0-1_all.ipk root@192.168.6.1:/tmp/
+scp dist/luci-app-clientmanager_1.0.0-1_all.ipk root@192.168.6.1:/tmp/
 ssh root@192.168.6.1
-opkg install /tmp/luci-app-clientmanager_1.1.0-1_all.ipk
+opkg install /tmp/luci-app-clientmanager_1.0.0-1_all.ipk
 ```
 
 安装完成后，在浏览器访问路由器管理页面的 **「服务」->「客户端管理」** 即可。
 
-### 2. 完整卸载
+### 2. 平滑升级或替换
 
-如需卸载，直接执行 opkg 卸载即可，已编写完整的 `postrm` 清理脚本自动释放 iptables 链与缓存：
+若路由器已安装测试版本，建议先卸载旧包再安装正式版本，配置自动平滑迁移：
 
 ```bash
+# 备份配置与数据库（可选）
+tar -czf /tmp/cm_backup.tar.gz /etc/config/clientmanager /etc/clientmanager/ 2>/dev/null
+
+# 卸载旧版并安装正式版
 opkg remove luci-app-clientmanager
+opkg install /tmp/luci-app-clientmanager_1.0.0-1_all.ipk
+
+# 清理 LuCI 缓存
+rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
+/etc/init.d/clientmanager restart
 ```
 
 ---
 
-## 六、归档产物校验
+## 六、归档产物校验 (Release Artifacts)
 
 | 文件名 | SHA256 校验和 | 大小 |
 | :--- | :--- | :--- |
-| `luci-app-clientmanager_1.1.0-1_all.ipk` | `a6d171f523492608e14d45867a9c6a7084a1e745ea0a8522361d06b489771a62` | 26,191 Bytes |
+| `luci-app-clientmanager_1.0.0-1_all.ipk` | `914e0a801c3d9af2dbb1a19440de5f9fcd557865ffb064a4567b3dfe0557808b` | 31,146 Bytes |
+| `luci-app-clientmanager_1.0.0-1_all.ipk.sha256` | `f851f6fa79a6feda04d99d6f2374b4a6e66fa7e7e06b986b73efa53763509b21` | 106 Bytes |

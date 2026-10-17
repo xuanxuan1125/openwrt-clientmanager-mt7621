@@ -37,7 +37,7 @@ enforce_schedules() {
 
     echo "$now" > "$LAST_SCHEDULE_FILE"
 
-    local current_day=$(date '+%a' | tr '[:upper:]' '[:lower:]')
+    local current_day=$(date '+%a' | tr 'A-Z' 'a-z')
     local current_time=$(date '+%H:%M')
     local current_mins=$(echo "$current_time" | awk -F: '{print ($1 * 60) + $2}')
 
@@ -49,7 +49,7 @@ enforce_schedules() {
 
         [ -z "$mac" ] && continue
         # Protect management host
-        [ "$(echo "$mac" | tr '[:lower:]' '[:upper:]')" = "A0:36:BC:D2:36:0F" ] && continue
+        [ "$(echo "$mac" | tr 'a-z' 'A-Z')" = "A0:36:BC:D2:36:0F" ] && continue
 
         local day_start_key="${current_day}_start"
         local day_end_key="${current_day}_end"
@@ -133,7 +133,7 @@ check_new_devices() {
         [ -z "$mac" ] || [ "$mac" = "00:00:00:00:00:00" ] && continue
         ! echo "$mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' && continue
 
-        local mac_upper=$(echo "$mac" | tr '[:lower:]' '[:upper:]')
+        local mac_upper=$(echo "$mac" | tr 'a-z' 'A-Z')
 
         if ! grep -qi "^${mac_upper}$" "$known_devices_file" 2>/dev/null; then
             echo "$mac_upper" >> "$known_devices_file"

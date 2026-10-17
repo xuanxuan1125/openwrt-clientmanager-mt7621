@@ -468,6 +468,21 @@ function api_connection_history()
 	})
 end
 
+-- Helper to dynamically query wireless interfaces
+local function get_wireless_interfaces()
+	local wlans = {}
+	local p = io.popen("iw dev 2>/dev/null | grep Interface | awk '{print $2}'")
+	if p then
+		for line in p:lines() do
+			local w = line:match("%S+")
+			if w then table.insert(wlans, w) end
+		end
+		p:close()
+	end
+	if #wlans == 0 then wlans = {"wlan0", "wlan1"} end
+	return wlans
+end
+
 -- Helper to dynamically identify LAN bridge members and WAN exclusions
 local function get_network_topology()
 	local nixio = require("nixio")
@@ -527,7 +542,7 @@ function api_realtime_speed()
 	local pf = io.open(prev_file, "r")
 	if pf then
 		for line in pf:lines() do
-			local mac, dl, ul, ts = line:match("^(%S+)|(%d+)|(%d+)|(%d+)")
+			local mac, dl, ul, ts = line:match("^([^|]+)|(%d+)|(%d+)|(%d+)")
 			if mac then
 				prev_data[mac:lower()] = {
 					dl = tonumber(dl) or 0,
@@ -560,7 +575,8 @@ function api_realtime_speed()
 
 	-- Read Wi-Fi stations (hardware driver TX/RX bytes, immune to flow offload)
 	local wifi_stats = {}
-	for _, wlan in ipairs({"wlan0", "wlan1"}) do
+	local wlan_list = get_wireless_interfaces()
+	for _, wlan in ipairs(wlan_list) do
 		local p = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
 		if p then
 			local cur_mac, cur_rx, cur_tx
@@ -617,7 +633,7 @@ function api_realtime_speed()
 	if tf then
 		for line in tf:lines() do
 			if not line:match("^#") and line:match("%S") then
-				local mac, ip, hname, dl, ul = line:match("^(%S+)|(%S+)|(%S+)|(%d+)|(%d+)")
+				local mac, ip, hname, dl, ul = line:match("^([^|]+)|([^|]+)|([^|]+)|(%d+)|(%d+)")
 				if mac then
 					cumulative_db[mac:lower()] = {
 						download = tonumber(dl) or 0,
@@ -649,18 +665,24 @@ function api_realtime_speed()
 				if not seen_macs[ml] then
 					seen_macs[ml] = true
 
-					-- Hardware Wi-Fi tx=download, rx=upload
+					-- Clean separation: Wi-Fi uses hardware driver counters; Wired uses Netfilter
 					local cur_dl = 0
 					local cur_ul = 0
+					local is_wifi = false
+					local stat_source = "netfilter"
 					if wifi_stats[ml] then
 						cur_dl = wifi_stats[ml].tx
 						cur_ul = wifi_stats[ml].rx
+						is_wifi = true
+						stat_source = "wifi_hw"
 					elseif ipt_bytes[ml] then
 						cur_dl = ipt_bytes[ml].dl
 						cur_ul = ipt_bytes[ml].ul
+						is_wifi = false
+						stat_source = "netfilter"
 					end
 
-					-- Real-time speed calculation
+					-- Real-time speed calculation with reconnection/wrap protection
 					local dl_speed = 0
 					local ul_speed = 0
 					local pentry = prev_data[ml]
@@ -670,22 +692,22 @@ function api_realtime_speed()
 							if cur_dl >= pentry.dl then
 								dl_speed = math.floor((cur_dl - pentry.dl) / dt)
 							else
-								dl_speed = math.floor(cur_dl / dt)
+								dl_speed = 0
 							end
 							if cur_ul >= pentry.ul then
 								ul_speed = math.floor((cur_ul - pentry.ul) / dt)
 							else
-								ul_speed = math.floor(cur_ul / dt)
+								ul_speed = 0
 							end
 						end
 					end
 
-					cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = cur_ts }
+					cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = cur_ts, source = stat_source }
 
-					-- Cumulative traffic totals
+					-- Cumulative traffic totals (monotonic from database)
 					local c_entry = cumulative_db[ml] or { download = 0, upload = 0 }
-					local tot_dl = math.max(c_entry.download, cur_dl)
-					local tot_ul = math.max(c_entry.upload, cur_ul)
+					local tot_dl = c_entry.download
+					local tot_ul = c_entry.upload
 
 					table.insert(devices, {
 						mac = ml,
@@ -694,7 +716,9 @@ function api_realtime_speed()
 						download_speed = dl_speed,
 						upload_speed = ul_speed,
 						total_download = tot_dl,
-						total_upload = tot_ul
+						total_upload = tot_ul,
+						is_wifi = is_wifi,
+						stat_source = stat_source
 					})
 				end
 			end
@@ -706,7 +730,7 @@ function api_realtime_speed()
 	local cur_f = io.open(prev_file, "w")
 	if cur_f then
 		for ml, s in pairs(cur_samples) do
-			cur_f:write(string.format("%s|%d|%d|%d\n", ml, s.dl, s.ul, s.ts))
+			cur_f:write(string.format("%s|%d|%d|%d|%s\n", ml, s.dl, s.ul, s.ts, s.source or ""))
 		end
 		cur_f:close()
 	end
@@ -776,7 +800,7 @@ function get_connected_devices()
 	if tf then
 		for line in tf:lines() do
 			if not line:match("^#") and line:match("%S") then
-				local mac, ip, hname, dl, ul = line:match("^(%S+)|(%S+)|(%S+)|(%d+)|(%d+)")
+				local mac, ip, hname, dl, ul = line:match("^([^|]+)|([^|]+)|([^|]+)|(%d+)|(%d+)")
 				if mac then
 					traffic_db[mac:lower()] = {
 						download = tonumber(dl) or 0,
@@ -809,7 +833,7 @@ function get_connected_devices()
 	end
 
 	-- Add from Wi-Fi station table
-	for _, wlan in ipairs({"wlan0", "wlan1"}) do
+	for _, wlan in ipairs(get_wireless_interfaces()) do
 		local pf = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
 		if pf then
 			local cur_mac, cur_inact
@@ -819,7 +843,7 @@ function get_connected_devices()
 					if cur_mac then
 						local ml = cur_mac:lower()
 						if not dev_map[ml] then
-							dev_map[ml] = { mac = ml, online = false, ipv6 = "-" }
+							dev_map[ml] = { mac = ml, online = false, ipv6 = "-", all_ipv6 = {} }
 						end
 						dev_map[ml].is_wifi = true
 						dev_map[ml].interface = wlan
@@ -837,7 +861,7 @@ function get_connected_devices()
 			if cur_mac then
 				local ml = cur_mac:lower()
 				if not dev_map[ml] then
-					dev_map[ml] = { mac = ml, online = false, ipv6 = "-" }
+					dev_map[ml] = { mac = ml, online = false, ipv6 = "-", all_ipv6 = {} }
 				end
 				dev_map[ml].is_wifi = true
 				dev_map[ml].interface = wlan
@@ -856,9 +880,11 @@ function get_connected_devices()
 		if mac and ip and not wan_ips[ip] then
 			local ml = mac:lower()
 			if not dev_map[ml] then
-				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-" }
+				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-", all_ipv6 = {} }
 			end
 			if ip:find(":") then
+				if not dev_map[ml].all_ipv6 then dev_map[ml].all_ipv6 = {} end
+				table.insert(dev_map[ml].all_ipv6, ip)
 				if not dev_map[ml].ipv6 or dev_map[ml].ipv6 == "-" or (ip:match("^[23]") and not dev_map[ml].ipv6:match("^[23]")) then
 					dev_map[ml].ipv6 = ip
 				end
@@ -880,7 +906,7 @@ function get_connected_devices()
 		if mac and ip and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" then
 			local ml = mac:lower()
 			if not dev_map[ml] then
-				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-" }
+				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-", all_ipv6 = {} }
 			end
 			if not dev_map[ml].ip or dev_map[ml].ip == "-" or (dev_map[ml].ip:match("^169%.254") and not ip:match("^169%.254")) then
 				dev_map[ml].ip = ip
@@ -913,7 +939,7 @@ function get_connected_devices()
 		local limit_info = limits[ml]
 		local limit_str = "未限速"
 		if limit_info and (limit_info.download > 0 or limit_info.upload > 0) then
-			limit_str = string.format("已保存 (未生效): ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
+			limit_str = string.format("已保存 (未生效 - 保护模式): ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
 		end
 
 		local tdata = traffic_db[ml] or { download = 0, upload = 0 }
@@ -922,9 +948,11 @@ function get_connected_devices()
 			mac = ml,
 			ip = d.ip or "-",
 			ipv6 = d.ipv6 or "-",
+			all_ipv6 = d.all_ipv6 or {},
 			hostname = host or "Unknown",
 			vendor = vendor,
 			interface = d.interface or "br-lan",
+			is_wifi = d.is_wifi or false,
 			online = d.online or false,
 			blocked = is_blocked,
 			limit_str = limit_str,
@@ -1102,7 +1130,7 @@ function read_connection_history(mac, limit)
 	local start_idx = math.max(1, #lines - limit + 1)
 	for i = start_idx, #lines do
 		local line = lines[i]
-		local timestamp, event, entry_mac, name = line:match("^(%S+ %S+)|(%S+)|(%S+)|(.*)$")
+		local timestamp, event, entry_mac, name = line:match("^([^|]+)|([^|]+)|([^|]+)|(.*)$")
 		if timestamp then
 			if not mac or (entry_mac and entry_mac:lower() == mac:lower()) then
 				table.insert(history, {

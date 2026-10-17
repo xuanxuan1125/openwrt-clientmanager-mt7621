@@ -7,8 +7,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-clientmanager
-PKG_VERSION:=1.1.0
-PKG_RELEASE:=2
+PKG_VERSION:=1.0.0
+PKG_RELEASE:=1
 
 PKG_MAINTAINER:=Your Name <your.email@example.com>
 PKG_LICENSE:=Apache-2.0
@@ -39,6 +39,7 @@ if [ -z "$${IPKG_INSTROOT}" ]; then
 	/etc/init.d/clientmanager disable 2>/dev/null
 	/etc/init.d/clientmanager stop 2>/dev/null
 	iptables -F CLIENTMGR_ACCT 2>/dev/null
+	which ip6tables >/dev/null 2>&1 && ip6tables -F CLIENTMGR_ACCT 2>/dev/null
 fi
 exit 0
 endef

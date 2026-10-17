@@ -16,7 +16,7 @@ if [ -n "$MAC" ]; then
         echo "Error: Invalid MAC address format"
         exit 1
     fi
-    MAC=$(echo "$MAC" | tr '[:lower:]' '[:upper:]')
+    MAC=$(echo "$MAC" | tr 'a-z' 'A-Z')
 fi
 
 get_ip_by_mac() {

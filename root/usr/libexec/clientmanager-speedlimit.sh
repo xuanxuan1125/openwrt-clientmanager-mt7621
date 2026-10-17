@@ -11,7 +11,7 @@ if [ -z "$MAC" ] || ! echo "$MAC" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2
     exit 1
 fi
 
-MAC=$(echo "$MAC" | tr '[:lower:]' '[:upper:]')
+MAC=$(echo "$MAC" | tr 'a-z' 'A-Z')
 
 remove_limit() {
     local mac="$1"

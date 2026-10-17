@@ -68,7 +68,14 @@
                                 <span class="label warning"><%:离线%></span>
                             <% end %>
                         </td>
-                        <td class="cbi-section-table-cell device-name"><strong><%=pcdata(device.hostname)%></strong></td>
+                        <td class="cbi-section-table-cell device-name">
+                            <strong><%=pcdata(device.hostname)%></strong>
+                            <% if device.is_wifi then %>
+                                <span class="label info" title="<%:无线终端 (通过 Wi-Fi 驱动底层硬件计数器测速，免疫硬件卸载影响)%>" style="font-size:10px; margin-left:4px;">Wi-Fi</span>
+                            <% else %>
+                                <span class="label" title="<%:有线终端 (通过 Netfilter 规则审计，硬件加速流由 PPE 芯片直转)%>" style="font-size:10px; margin-left:4px; background:#6c757d; color:#fff;">Wired</span>
+                            <% end %>
+                        </td>
                         <td class="cbi-section-table-cell ip-cell"><%=pcdata(device.ip)%></td>
                         <td class="cbi-section-table-cell ipv6-cell" title="<%=pcdata(device.ipv6)%>"><%=pcdata(device.ipv6)%></td>
                         <td class="cbi-section-table-cell mac-cell"><code><%=pcdata(device.mac:upper())%></code></td>
@@ -130,7 +137,15 @@
                 <option value="10">10秒</option>
                 <option value="30">30秒</option>
             </select>
-            <span id="refresh-status" style="color: #888; font-size: 12px; margin-left: 10px;"></span>
+        </div>
+
+        <div style="margin-top:15px; padding:10px 12px; background:#f9f9f9; border-left:3px solid #17a2b8; border-radius:3px; color:#555; font-size:12px; line-height:1.6;">
+            <strong><%:统计与安全说明%>:</strong>
+            <ul style="margin:5px 0 0 18px; padding:0;">
+                <li><%:无线设备 (Wi-Fi)：速率与流量采自 Wi-Fi 芯片驱动底层硬件计数器，完全免疫 MT7621 软硬件流卸载 (Flow Offload) 绕过影响。%></li>
+                <li><%:有线设备 (Wired)：系统开启 MT7621 PPE 硬件转发加速时，已卸载的高速数据流直接由交换芯片转发；Netfilter 审计链仅记录未卸载及首包流量。%></li>
+                <li><%:限速保护模式：当前固件维持安全模式，严格保留生产网络拓扑稳定，不篡改 br-lan 根队列规则。%></li>
+            </ul>
         </div>
     </div>
 </div>
