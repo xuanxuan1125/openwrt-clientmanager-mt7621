@@ -260,13 +260,64 @@ function api_limit_speed()
 	local http = require("luci.http")
 	http.prepare_content("application/json")
 
+	local action = http.formvalue("action") or "apply"
 	local mac = http.formvalue("mac")
-	local download = http.formvalue("download") or "0"
-	local upload = http.formvalue("upload") or "0"
 
 	if not mac or not validate_mac(mac) then
 		http.write_json({ success = false, error = "Invalid MAC address" })
 		return
+	end
+
+	local mac_upper = mac:upper()
+	if mac_upper == "A0:36:BC:D2:36:0F" then
+		http.write_json({ success = false, error = "Cannot apply QoS limit to management computer (A0:36:BC:D2:36:0F)" })
+		return
+	end
+
+	local sys = require("luci.sys")
+	local qmac = mac_quote(mac)
+
+	if action == "remove" or action == "delete" or action == "cancel" then
+		local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh remove %s 2>&1" % { qmac })
+		http.write_json({
+			success = true,
+			active = false,
+			message = "已取消限速，恢复千兆线速与硬件加速直转"
+		})
+		return
+	elseif action == "enable" then
+		local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh enable %s 2>&1" % { qmac })
+		local success = (result:find("enabled") ~= nil or result:find("active") ~= nil)
+		http.write_json({
+			success = success,
+			active = success,
+			message = success and "限速规则已激活（tc HTB 已生效，硬件流卸载已排除）" or (result or "启用限速失败")
+		})
+		return
+	elseif action == "disable" then
+		local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh disable %s 2>&1" % { qmac })
+		local success = (result:find("disabled") ~= nil)
+		http.write_json({
+			success = success,
+			active = false,
+			message = success and "限速规则已停用（保留配置，恢复硬件加速直转）" or (result or "停用限速失败")
+		})
+		return
+	elseif action == "status" then
+		local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh status %s 2>&1" % { qmac })
+		http.write_json({
+			success = true,
+			output = result
+		})
+		return
+	end
+
+	-- Default: apply
+	local download = http.formvalue("download") or "0"
+	local upload = http.formvalue("upload") or "0"
+	local enabled = http.formvalue("enabled")
+	if not enabled or enabled == "" then
+		enabled = (download ~= "0" or upload ~= "0") and "1" or "0"
 	end
 
 	if not download:match("^%d+$") or not upload:match("^%d+$") then
@@ -274,16 +325,23 @@ function api_limit_speed()
 		return
 	end
 
-	local sys = require("luci.sys")
-	local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh %s %s %s 2>&1" % {
-		mac_quote(mac), download, upload
+	local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh apply %s %s %s %s 2>&1" % {
+		qmac, download, upload, enabled
 	})
-	local success = (result:find("applied") ~= nil or result:find("removed") ~= nil or result:find("saved") ~= nil)
+	local is_active = (result:find("active") ~= nil or enabled == "1")
+	local success = (result:find("active") ~= nil or result:find("saved") ~= nil or result:find("removed") ~= nil)
+
+	local msg = "限速配置已保存"
+	if is_active then
+		msg = string.format("限速已生效：↓%skbps ↑%skbps (tc HTB 整形已就绪，硬件流卸载已选择性排除)", download, upload)
+	else
+		msg = "限速配置已保存（未激活：保留生产网络拓扑稳定）"
+	end
 
 	http.write_json({
 		success = success,
-		active = false,
-		message = success and "限速配置已保存（未生效：系统当前处于安全模式，保留生产网络拓扑稳定）" or "保存限速配置失败"
+		active = is_active,
+		message = msg
 	})
 end
 
@@ -776,7 +834,8 @@ function get_connected_devices()
 		if s.mac and s.mac ~= "" then
 			limits[s.mac:lower()] = {
 				download = tonumber(s.download) or 0,
-				upload = tonumber(s.upload) or 0
+				upload = tonumber(s.upload) or 0,
+				enabled = (s.enabled == "1")
 			}
 		end
 	end)
@@ -938,8 +997,15 @@ function get_connected_devices()
 
 		local limit_info = limits[ml]
 		local limit_str = "未限速"
+		local limit_status = "none"
 		if limit_info and (limit_info.download > 0 or limit_info.upload > 0) then
-			limit_str = string.format("已保存 (未生效 - 保护模式): ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
+			if limit_info.enabled then
+				limit_str = string.format("已生效 (QoS): ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
+				limit_status = "active"
+			else
+				limit_str = string.format("已保存 (未生效): ↓%dkbps ↑%dkbps", limit_info.download, limit_info.upload)
+				limit_status = "saved"
+			end
 		end
 
 		local tdata = traffic_db[ml] or { download = 0, upload = 0 }
@@ -956,6 +1022,9 @@ function get_connected_devices()
 			online = d.online or false,
 			blocked = is_blocked,
 			limit_str = limit_str,
+			limit_status = limit_status,
+			limit_download = limit_info and limit_info.download or 0,
+			limit_upload = limit_info and limit_info.upload or 0,
 			total_download = tdata.download,
 			total_upload = tdata.upload,
 			download_speed = 0,

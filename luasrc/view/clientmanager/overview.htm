@@ -85,10 +85,10 @@
                         <td class="cbi-section-table-cell traffic-cell" id="tdl-<%=pcdata(device.mac:upper():gsub(':', ''))%>"><%=pcdata(string.format('%.2f MB', (device.total_download or 0)/1048576))%></td>
                         <td class="cbi-section-table-cell traffic-cell" id="tul-<%=pcdata(device.mac:upper():gsub(':', ''))%>"><%=pcdata(string.format('%.2f MB', (device.total_upload or 0)/1048576))%></td>
                         <td class="cbi-section-table-cell limit-cell">
-                            <% if device.limit_str:find("未生效") then %>
-                                <span class="badge warning" title="<%:限速配置已保存至 UCI，但当前处于安全模式，内核限速未启用（保留生产网络拓扑稳定）%>"><%=pcdata(device.limit_str)%></span>
-                            <% elseif device.limit_str:find("生效") then %>
-                                <span class="badge success"><%=pcdata(device.limit_str)%></span>
+                            <% if device.limit_status == "active" then %>
+                                <span class="badge success" title="<%:QoS 规则已激活生效，MT7621 PPE 硬件流卸载已排除，tc HTB 正在执行上下行流量整形%>"><%=pcdata(device.limit_str)%></span>
+                            <% elseif device.limit_status == "saved" then %>
+                                <span class="badge warning" title="<%:限速配置已保存至 UCI，但当前未激活（保留生产网络拓扑稳定）%>"><%=pcdata(device.limit_str)%></span>
                             <% else %>
                                 <span class="badge info"><%=pcdata(device.limit_str)%></span>
                             <% end %>
@@ -110,11 +110,30 @@
                                     <%:阻断%>
                                 </button>
                             <% end %>
-                            <button class="btn cbi-button cbi-button-edit" onclick="limitDevice('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>')">
-                                <%:限速%>
-                            </button>
+                            <% if device.limit_status == "active" then %>
+                                <button class="btn cbi-button cbi-button-edit" onclick="limitDevice('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>', '<%=device.limit_download or 0%>', '<%=device.limit_upload or 0%>', 'active')">
+                                    <%:修改限速%>
+                                </button>
+                                <button class="btn cbi-button cbi-button-reset" onclick="cancelLimit('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>')">
+                                    <%:取消限速%>
+                                </button>
+                            <% elseif device.limit_status == "saved" then %>
+                                <button class="btn cbi-button cbi-button-positive" onclick="enableLimit('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>')">
+                                    <%:启用限速%>
+                                </button>
+                                <button class="btn cbi-button cbi-button-edit" onclick="limitDevice('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>', '<%=device.limit_download or 0%>', '<%=device.limit_upload or 0%>', 'saved')">
+                                    <%:修改限速%>
+                                </button>
+                                <button class="btn cbi-button cbi-button-reset" onclick="cancelLimit('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>')">
+                                    <%:清除%>
+                                </button>
+                            <% else %>
+                                <button class="btn cbi-button cbi-button-edit" onclick="limitDevice('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>', '0', '0', 'none')">
+                                    <%:限速%>
+                                </button>
+                            <% end %>
                             <button class="btn cbi-button" onclick="setAlias('<%=pcdata(device.mac)%>', '<%=pcdata(device.hostname)%>')">
-                                <%:备注%>
+                                    <%:备注%>
                             </button>
                         </td>
                     </tr>
@@ -144,7 +163,7 @@
             <ul style="margin:5px 0 0 18px; padding:0;">
                 <li><%:无线设备 (Wi-Fi)：速率与流量采自 Wi-Fi 芯片驱动底层硬件计数器，完全免疫 MT7621 软硬件流卸载 (Flow Offload) 绕过影响。%></li>
                 <li><%:有线设备 (Wired)：系统开启 MT7621 PPE 硬件转发加速时，已卸载的高速数据流直接由交换芯片转发；Netfilter 审计链仅记录未卸载及首包流量。%></li>
-                <li><%:限速保护模式：当前固件维持安全模式，严格保留生产网络拓扑稳定，不篡改 br-lan 根队列规则。%></li>
+                <li><%:QoS 限速机制 (v1.1.0)：基于 MT7621 选择性流卸载排除与 tc HTB 队列整形。仅将限速客户端剥离出硬件卸载进入精准限速，未限速设备全速保持 PPE 芯片千兆直转。%></li>
             </ul>
         </div>
     </div>
@@ -278,23 +297,72 @@
         }
     }
 
-    function limitDevice(mac, name) {
-        var download = prompt('<%:请输入下载限速值 (单位: kbps，输入 0 为不限速):%>', '0');
+    function cancelLimit(mac, name) {
+        if (confirm('<%:确认取消设备%> "' + name + '" (' + mac + ') <%:的限速，恢复千兆硬件加速直转？%>')) {
+            new XHR().post('<%=url("admin/services/clientmanager/api/limit")%>', {
+                'action': 'remove',
+                'mac': mac
+            }, function(xhr, data) {
+                var result = JSON.parse(xhr.responseText);
+                if (result.success) {
+                    alert(result.message || '<%:已取消限速，恢复硬件直转%>');
+                    location.reload();
+                } else {
+                    alert('<%:取消限速失败%>: ' + (result.message || result.error || ''));
+                }
+            });
+        }
+    }
+
+    function enableLimit(mac, name) {
+        if (confirm('<%:确认立即激活设备%> "' + name + '" (' + mac + ') <%:已保存的限速规则？%>')) {
+            new XHR().post('<%=url("admin/services/clientmanager/api/limit")%>', {
+                'action': 'enable',
+                'mac': mac
+            }, function(xhr, data) {
+                var result = JSON.parse(xhr.responseText);
+                if (result.success) {
+                    alert(result.message || '<%:限速规则已激活%>');
+                    location.reload();
+                } else {
+                    alert('<%:激活限速失败%>: ' + (result.message || result.error || ''));
+                }
+            });
+        }
+    }
+
+    function limitDevice(mac, name, currentDl, currentUl, currentStatus) {
+        if (mac.toUpperCase() === 'A0:36:BC:D2:36:0F') {
+            alert('<%:无法限制当前 Windows 管理电脑 (A0:36:BC:D2:36:0F) 的网速！%>');
+            return;
+        }
+
+        var defaultDl = (currentDl && parseInt(currentDl) > 0) ? currentDl : '20480';
+        var defaultUl = (currentUl && parseInt(currentUl) > 0) ? currentUl : '5120';
+
+        var download = prompt('<%:请输入下载限速值 (单位: kbps，例如 20480 为 20Mbps，输入 0 为不限制):%>', defaultDl);
         if (download === null) return;
         if (!/^\d+$/.test(download)) { alert('<%:限速值必须为非负整数！%>'); return; }
 
-        var upload = prompt('<%:请输入上传限速值 (单位: kbps，输入 0 为不限速):%>', '0');
+        var upload = prompt('<%:请输入上传限速值 (单位: kbps，例如 5120 为 5Mbps，输入 0 为不限制):%>', defaultUl);
         if (upload === null) return;
         if (!/^\d+$/.test(upload)) { alert('<%:限速值必须为非负整数！%>'); return; }
 
+        var activateNow = true;
+        if (download !== '0' || upload !== '0') {
+            activateNow = confirm('<%:是否立即激活生效该限速？\n\n点击【确定】：立即应用 tc HTB 内核整形并排除硬件流卸载\n点击【取消】：仅保存配置至 UCI（保留网络现状）%>');
+        }
+
         new XHR().post('<%=url("admin/services/clientmanager/api/limit")%>', {
+            'action': 'apply',
             'mac': mac,
             'download': download,
-            'upload': upload
+            'upload': upload,
+            'enabled': activateNow ? '1' : '0'
         }, function(xhr, data) {
             var result = JSON.parse(xhr.responseText);
             if (result.success) {
-                alert(result.message || '<%:限速配置已保存 (未生效：当前系统处于安全保护模式，保留生产网络拓扑稳定)%>');
+                alert(result.message || '<%:限速配置已保存%>');
                 location.reload();
             } else {
                 alert('<%:保存限速失败%>: ' + (result.message || result.error || ''));
@@ -349,6 +417,8 @@
     .label.warning { background-color: #fb6340; color: white; }
     .label.error { background-color: #f5365c; color: white; }
     .badge.info { background-color: #11cdef; color: white; font-size: 11px; padding: 2px 6px; border-radius: 3px; }
+    .badge.success { background-color: #2dce89; color: white; font-size: 11px; padding: 2px 6px; border-radius: 3px; }
+    .badge.warning { background-color: #fb6340; color: white; font-size: 11px; padding: 2px 6px; border-radius: 3px; }
     .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 10px; }
     .overview-summary {
         display: flex;

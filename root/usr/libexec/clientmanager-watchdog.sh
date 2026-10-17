@@ -162,6 +162,7 @@ while true; do
     check_whitelist_mode
     check_new_devices
     cleanup_if_needed
+    /usr/libexec/clientmanager-speedlimit.sh healthcheck 2>/dev/null
 
     INTERVAL=$(uci get clientmanager.global.scan_interval 2>/dev/null || echo 60)
     [ "$INTERVAL" -lt 30 ] 2>/dev/null && INTERVAL=30

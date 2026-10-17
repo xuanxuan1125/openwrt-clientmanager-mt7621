@@ -17,7 +17,7 @@ DIST_DIR = os.path.join(REPO_ROOT, "dist")
 os.makedirs(DIST_DIR, exist_ok=True)
 
 PKG_NAME = "luci-app-clientmanager"
-PKG_VER = "1.0.0-1"
+PKG_VER = "1.1.0-1"
 PKG_ARCH = "all"
 OUTPUT_IPK = os.path.join(DIST_DIR, f"{PKG_NAME}_{PKG_VER}_{PKG_ARCH}.ipk")
 
@@ -113,6 +113,7 @@ exit 0
 
 postrm_content = """#!/bin/sh
 if [ -z "${IPKG_INSTROOT}" ]; then
+    /usr/libexec/clientmanager-speedlimit.sh cleanup 2>/dev/null
     /etc/init.d/clientmanager stop 2>/dev/null
     /etc/init.d/clientmanager disable 2>/dev/null
     iptables -D FORWARD -j CLIENTMGR_ACCT 2>/dev/null

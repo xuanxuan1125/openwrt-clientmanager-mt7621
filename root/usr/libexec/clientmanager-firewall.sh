@@ -3,5 +3,6 @@
 # This script is called by the firewall on start/restart to restore rules
 
 /usr/libexec/clientmanager-block.sh restore 2>/dev/null
+/usr/libexec/clientmanager-speedlimit.sh restore 2>/dev/null
 
 exit 0

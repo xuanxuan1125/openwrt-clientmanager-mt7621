@@ -2,6 +2,26 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 / OpenWrt 22.03 Lua LuCI environment will be documented in this file.
 
+## [1.1.0-1] - 2026-10-17 (QoS Speed Limit & Selective Flow Offload Release)
+
+### Added
+- **Selective Flow Offload Bypass (MT7621 PPE Compatible)**:
+  - Implemented dynamic Netfilter/nftables exclusion sets (`qos_exclude_v4` and `qos_exclude_v6`) in `inet fw4 forward` chain.
+  - Automatically intercepts and redirects connections of rate-limited targets into standard Linux networking stack, while non-limited LAN devices continue to enjoy MT7621 ASIC PPE hardware line-rate forwarding.
+- **Bi-Directional tc HTB Traffic Shaping**:
+  - **Download Shaping**: Attached root HTB qdisc to `br-lan` with a default 1000 Mbps line-rate class for unshaped/LAN traffic; dynamic per-device HTB classes matching IPv4 destination via `cls_u32` and IPv6 via `cls_fw`.
+  - **Upload Shaping**: Attached root HTB qdisc to `wan` with default 1000 Mbps line-rate class; per-device HTB classes matched via pre-NAT Netfilter marks (`0x10`..`0x99`) in mangle PREROUTING chain.
+- **Multi-Device Dynamic Allocation**:
+  - Supports arbitrary numbers of concurrent rate-limited clients with dedicated ClassIDs (`1:10`..`1:99`) and marks (`0x10`..`0x99`).
+  - Supports independent download and upload limit configurations per client.
+- **Self-Healing Watchdog & Firewall Include Integration**:
+  - `clientmanager-firewall.sh` automatically restores QoS queues and exclusion sets upon `fw4 reload` or firewall restart.
+  - Periodic background watchdog invokes `healthcheck` to detect and repair dropped queue or offload bypass rules without user intervention.
+- **LuCI Web UI QoS Management (Three-State Model)**:
+  - Clearly differentiates `ACTIVE` (QoS active, PPE bypassed), `SAVED_ONLY` (saved in UCI, inactive), and `DISABLED` states with color badges.
+  - Provides quick "修改限速" (Edit), "启用限速" (Enable), "取消限速" (Cancel), and "清除" (Clear) action buttons.
+  - Backward compatibility: Legacy v1.0.0 saved limit entries remain strictly inactive (`SAVED_ONLY`) by default until explicit manual confirmation.
+
 ## [1.0.0-1] - 2026-10-17 (Official Production Release)
 
 ### Added
