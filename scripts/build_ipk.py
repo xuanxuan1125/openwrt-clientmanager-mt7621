@@ -9,6 +9,7 @@ import os
 import tarfile
 import io
 import time
+import hashlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
@@ -17,9 +18,10 @@ DIST_DIR = os.path.join(REPO_ROOT, "dist")
 os.makedirs(DIST_DIR, exist_ok=True)
 
 PKG_NAME = "luci-app-clientmanager"
-PKG_VER = "1.1.0-2"
+PKG_VER = "1.1.0-3"
 PKG_ARCH = "all"
 OUTPUT_IPK = os.path.join(DIST_DIR, f"{PKG_NAME}_{PKG_VER}_{PKG_ARCH}.ipk")
+OUTPUT_SHA256 = f"{OUTPUT_IPK}.sha256"
 
 # 1. Build data.tar.gz
 data_buf = io.BytesIO()
@@ -172,3 +174,11 @@ with tarfile.open(OUTPUT_IPK, mode='w:gz', format=tarfile.GNU_FORMAT) as tar:
         tar.addfile(ti, io.BytesIO(data))
 
 print(f"Successfully generated OpenWrt IPK: {OUTPUT_IPK} ({os.path.getsize(OUTPUT_IPK)} bytes)")
+
+with open(OUTPUT_IPK, "rb") as f:
+    sha256 = hashlib.sha256(f.read()).hexdigest()
+
+with open(OUTPUT_SHA256, "w", encoding="utf-8") as f:
+    f.write(f"{sha256}  {os.path.basename(OUTPUT_IPK)}\n")
+
+print(f"Generated SHA256: {sha256}")

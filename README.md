@@ -3,7 +3,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Target: OpenWrt 22.03](https://img.shields.io/badge/OpenWrt-22.03.0--rc5-green.svg)]()
 [![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
-[![Version: 1.1.0-2](https://img.shields.io/badge/Version-1.1.0--2-brightgreen.svg)]()
+[![Version: 1.1.0-3](https://img.shields.io/badge/Version-1.1.0--3-brightgreen.svg)]()
 [![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
 
 本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 路由器及 **OpenWrt 22.03.0-rc5 (传统 Lua LuCI 架构 + Argon 主题)** 定制优化的客户端管理插件正式版。
@@ -23,8 +23,8 @@
 
 - **上游溯源**: 基于 [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager) (`62a3e06`) 深度适配与修复
 - **正式版本**: `1.1.0`
-- **软件包修订号**: `2`
-- **完整 IPK 版本**: `1.1.0-2`
+- **软件包修订号**: `3`
+- **完整 IPK 版本**: `1.1.0-3`
 - **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127, mipsel_24kc)
 - **LuCI 架构**: 传统 Lua 模板架构 (`.htm` 渲染，非 ucode `.ut`)
 - **硬件加速兼容性**: 首创 MT7621 选择性 Flow Offload 硬件卸载排除机制，实现单设备独立 QoS 限速与非限速终端千兆 PPE ASIC 硬件直转完美共存

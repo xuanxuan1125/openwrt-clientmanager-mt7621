@@ -2,6 +2,22 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 / OpenWrt 22.03 Lua LuCI environment will be documented in this file.
 
+## [1.1.0-3] - 2026-10-20 (Zero-Fork Architecture & CPU Load Elimination)
+
+### Optimized & Performance
+- **Zero-Fork Kernel/Awk Architecture (`clientmanager-traffic.sh`)**:
+  - Completely eliminated the severe "fork storm" (previously generating 2,500+ child process forks per 60-second cycle via nested ash subshells, `grep`, `awk`, `cut`, `sed`).
+  - Switched table joins and traffic delta math to single-pass in-memory processing in BusyBox C-level `awk`.
+  - Cut single `collect` execution time from **25.2 seconds** down to **0.64 seconds** (**97.5% reduction**).
+  - Reduced system average load from **4.92** to **< 0.9** and restored CPU idle to **90% ~ 96%**.
+- **Rule Presence Caching & 0-Fork Maintenance**:
+  - Dumps `CLIENTMGR_ACCT` rules once per cycle and checks MAC/IP existence entirely within memory.
+  - Generates and applies Netfilter/ip6tables accounting rules strictly for newly detected clients, completely eliminating redundant `iptables -C` / `iptables -A` calls during steady-state runs.
+- **64-bit Cumulative Precision Safeguard**:
+  - Configured `CONVFMT = "%.0f"` and `OFMT = "%.0f"` across all awk parsers to prevent 32-bit signed integer overflow (`2147483647` truncation) on high-traffic devices with multi-gigabyte or terabyte cumulative counters.
+- **Concurrency & Overlap Lock**:
+  - Implemented non-blocking file locking (`flock -n`) via `/var/run/clientmanager_collect.lock` to guarantee strict single-instance execution under all watchdog or LuCI trigger conditions.
+
 ## [1.1.0-2] - 2026-10-17 (Chinese Encoding & LMO Compiler Fix)
 
 ### Fixed

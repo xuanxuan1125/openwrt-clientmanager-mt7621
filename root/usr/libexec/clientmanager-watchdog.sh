@@ -155,7 +155,10 @@ while true; do
 
     TRAFFIC_MONITOR=$(uci get clientmanager.global.traffic_monitor 2>/dev/null || echo 0)
     if [ "$TRAFFIC_MONITOR" = "1" ]; then
-        /usr/libexec/clientmanager-traffic.sh collect 2>/dev/null
+        # Check if already running to prevent overlap
+        if ! pgrep -f "clientmanager-traffic.sh collect" >/dev/null 2>&1; then
+            /usr/libexec/clientmanager-traffic.sh collect 2>/dev/null
+        fi
     fi
 
     enforce_schedules

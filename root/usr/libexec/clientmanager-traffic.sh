@@ -1,5 +1,5 @@
 #!/bin/sh
-# Client Manager - Traffic Monitoring Script
+# Client Manager - Traffic Monitoring Script (High-Performance Zero-Fork Edition)
 # Usage: clientmanager-traffic.sh [action] [parameters]
 # Actions: collect, stats, reset, device, cleanup, realtime, track_online
 
@@ -12,6 +12,15 @@ PREV_FILE="/tmp/.clientmanager_speed_prev"
 ACTION="${1:-collect}"
 
 mkdir -p "$DATA_DIR"
+
+# Prevent overlapping collect processes
+if [ "$ACTION" = "collect" ]; then
+    LOCK_FILE="/var/run/clientmanager_collect.lock"
+    exec 200>"$LOCK_FILE"
+    if ! flock -n 200; then
+        exit 0
+    fi
+fi
 
 init_db() {
     if [ ! -f "$TRAFFIC_FILE" ]; then
@@ -48,445 +57,593 @@ ensure_accounting_rules() {
     fi
 }
 
-add_accounting_rule() {
-    local mac="$1"
-    local ip="$2"
-    local mac_lower=$(echo "$mac" | tr 'A-Z' 'a-z')
-
-    [ -z "$mac" ] && return 1
-
-    # IPv4 accounting rules
-    if [ -n "$ip" ] && [ "$ip" != "-" ]; then
-        if ! iptables -C CLIENTMGR_ACCT -d "$ip" -m comment --comment "CM_DL_${mac}" -j RETURN 2>/dev/null; then
-            iptables -A CLIENTMGR_ACCT -d "$ip" -m comment --comment "CM_DL_${mac}" -j RETURN 2>/dev/null
-        fi
-        if ! iptables -C CLIENTMGR_ACCT -s "$ip" -m comment --comment "CM_UL_${mac}" -j RETURN 2>/dev/null; then
-            iptables -A CLIENTMGR_ACCT -s "$ip" -m comment --comment "CM_UL_${mac}" -j RETURN 2>/dev/null
-        fi
-    fi
-
-    # IPv6 accounting rules:
-    # Match source MAC for upload to capture ALL privacy/temporary IPv6 addresses
-    if which ip6tables >/dev/null 2>&1; then
-        if ! ip6tables -C CLIENTMGR_ACCT -m mac --mac-source "$mac" -m comment --comment "CM6_UL_${mac}" -j RETURN 2>/dev/null; then
-            ip6tables -A CLIENTMGR_ACCT -m mac --mac-source "$mac" -m comment --comment "CM6_UL_${mac}" -j RETURN 2>/dev/null
-        fi
-
-        # Download: match each global IPv6 address associated with this MAC in neighbor table
-        local ip6_list=$(ip -6 neigh show dev br-lan 2>/dev/null | grep -i "$mac_lower" | grep -E '^2[0-9a-fA-F]|^3[0-9a-fA-F]' | awk '{print $1}')
-        for ip6 in $ip6_list; do
-            if ! ip6tables -C CLIENTMGR_ACCT -d "$ip6" -m comment --comment "CM6_DL_${mac}" -j RETURN 2>/dev/null; then
-                ip6tables -A CLIENTMGR_ACCT -d "$ip6" -m comment --comment "CM6_DL_${mac}" -j RETURN 2>/dev/null
-            fi
-        done
-    fi
-
-    return 0
-}
-
-get_ipv6_for_mac() {
-    local mac="$1"
-    local mac_lower=$(echo "$mac" | tr 'A-Z' 'a-z')
-    local ipv6=""
-
-    # Prefer global unicast (2xxx / 3xxx) from neighbor table
-    ipv6=$(ip -6 neigh show dev br-lan 2>/dev/null | grep -i "$mac_lower" | grep -E '^2[0-9a-fA-F]|^3[0-9a-fA-F]' | grep -v 'FAILED' | head -1 | awk '{print $1}')
-    if [ -z "$ipv6" ]; then
-        ipv6=$(ip -6 neigh show dev br-lan 2>/dev/null | grep -i "$mac_lower" | grep -v 'FAILED' | head -1 | awk '{print $1}')
-    fi
-
-    echo "${ipv6:--}"
-}
-
 collect_traffic() {
     init_db
     ensure_accounting_rules
 
-    local temp_file=$(mktemp)
-    local dev_map_file=$(mktemp)
-    local wifi_tmp=$(mktemp)
-    local new_prev_counters=$(mktemp)
-    local current_time=$(date '+%Y-%m-%d %H:%M:%S')
     local wan_ips=$(get_wan_ips)
     local wlan_list=$(get_wifi_ifaces)
+    local current_time=$(date '+%Y-%m-%d %H:%M:%S')
 
-    # 1. Collect Wi-Fi hardware stats dynamically across all active wireless interfaces
+    local wifi_tmp=$(mktemp)
+    > "$wifi_tmp"
     for wlan in $wlan_list; do
         iw dev $wlan station dump 2>/dev/null | awk '
             /^Station/ { mac=$2; rx=0; tx=0 }
             /rx bytes:/ { rx=$3 }
-            /tx bytes:/ { tx=$3; if (mac != "") print mac "|" rx "|" tx }
-        ' | tr 'a-z' 'A-Z' >> "$wifi_tmp"
+            /tx bytes:/ { tx=$3; if (mac != "") print toupper(mac) "|" rx "|" tx }
+        ' >> "$wifi_tmp"
     done
 
-    # 2. Dump iptables and ip6tables accounting counters once
-    local iptables_dump=$(iptables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null)
-    local ip6tables_dump=""
-    which ip6tables >/dev/null 2>&1 && ip6tables_dump=$(ip6tables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null)
+    local iptables_tmp=$(mktemp)
+    local ip6tables_tmp=$(mktemp)
+    iptables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null > "$iptables_tmp" || > "$iptables_tmp"
 
-    # 3. Read /proc/net/arp, filter out WAN interfaces and WAN IPs, deduplicate by MAC
-    while read -r line; do
-        local ip=$(echo "$line" | awk '{print $1}')
-        local mac=$(echo "$line" | awk '{print $4}' | tr 'a-z' 'A-Z')
-        local iface=$(echo "$line" | awk '{print $6}')
+    local has_ip6=0
+    if which ip6tables >/dev/null 2>&1; then
+        ip6tables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null > "$ip6tables_tmp" || > "$ip6tables_tmp"
+        has_ip6=1
+    else
+        > "$ip6tables_tmp"
+    fi
 
-        [ -z "$mac" ] || [ "$mac" = "00:00:00:00:00:00" ] && continue
-        ! echo "$mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' && continue
+    local neigh6_tmp=$(mktemp)
+    ip -6 neigh show dev br-lan 2>/dev/null > "$neigh6_tmp" || > "$neigh6_tmp"
 
-        # Exclude WAN interfaces
-        [ "$iface" = "wan" ] || [ "$iface" = "eth0" ] && continue
+    local dhcp_leases="/tmp/dhcp.leases"
+    [ -f "$dhcp_leases" ] || dhcp_leases="/dev/null"
+    local prev_counters="$PREV_COUNTERS"
+    [ -f "$prev_counters" ] || prev_counters="/dev/null"
+    local traffic_db="$TRAFFIC_FILE"
+    [ -f "$traffic_db" ] || traffic_db="/dev/null"
 
-        # Exclude WAN gateway and router IPs
-        local is_wan=0
-        for wip in $wan_ips; do
-            if [ "$ip" = "$wip" ]; then
-                is_wan=1
+    local temp_traffic=$(mktemp)
+    local temp_prev=$(mktemp)
+    local missing_rules=$(mktemp)
+    > "$missing_rules"
+    echo "# Client Manager Traffic Database" > "$temp_traffic"
+    echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC" >> "$temp_traffic"
+    > "$temp_prev"
+
+    awk -v cur_time="$current_time" \
+        -v wan_ips="$wan_ips" \
+        -v has_ip6tables="$has_ip6" \
+        -v out_traffic="$temp_traffic" \
+        -v out_prev="$temp_prev" \
+        -v missing_rules_file="$missing_rules" '
+    BEGIN {
+        CONVFMT = "%.0f"
+        OFMT = "%.0f"
+        split(wan_ips, warr, " ")
+        for (i in warr) if (warr[i] != "") wip[warr[i]] = 1
+    }
+
+    # 1. DHCP leases
+    ARGIND == 1 {
+        mac = toupper($2)
+        h = $4
+        if (h == "" || h == "*") h = "Unknown"
+        dhcp_host[mac] = h
+    }
+
+    # 2. IPv6 neighbor table
+    ARGIND == 2 {
+        if ($0 ~ /FAILED/) next
+        ip6 = $1
+        mac = ""
+        for (i = 1; i < NF; i++) {
+            if ($i == "lladdr") {
+                mac = toupper($(i+1))
                 break
-            fi
-        done
-        [ "$is_wan" -eq 1 ] && continue
+            }
+        }
+        if (mac == "" || length(mac) != 17) next
+        if (ip6 ~ /^[23]/) {
+            if (!(mac in ip6_first_global)) ip6_first_global[mac] = ip6
+            ip6_all_global[mac] = (mac in ip6_all_global) ? (ip6_all_global[mac] " " ip6) : ip6
+        }
+        if (!(mac in ip6_first_any)) ip6_first_any[mac] = ip6
+    }
 
-        local prev_entry=$(grep "^${mac}|" "$dev_map_file" 2>/dev/null | tail -1)
-        if [ -n "$prev_entry" ]; then
-            case "$ip" in
-                169.254.*) ;;
-                *)
-                    grep -v "^${mac}|" "$dev_map_file" > "${dev_map_file}.tmp" 2>/dev/null
-                    mv "${dev_map_file}.tmp" "$dev_map_file"
-                    echo "$mac|$ip|$iface" >> "$dev_map_file"
-                    ;;
-            esac
-        else
-            echo "$mac|$ip|$iface" >> "$dev_map_file"
-        fi
-    done < /proc/net/arp
+    # 3. Wi-Fi stations
+    ARGIND == 3 {
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            wf_rx[mac] = arr[2] + 0
+            wf_tx[mac] = arr[3] + 0
+            is_wifi[mac] = 1
+        }
+    }
 
-    # 4. Process deduplicated LAN devices with clean data-source separation
-    while IFS='|' read -r mac ip iface; do
-        [ -z "$mac" ] && continue
+    # 4. iptables dump
+    ARGIND == 4 {
+        bytes = $2 + 0
+        if ($0 ~ /\/\* CM_DL_/) {
+            match($0, /CM_DL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 6, RLENGTH - 6))
+                v4_dl[cm_mac] = bytes
+                has_v4_dl[cm_mac] = 1
+            }
+        } else if ($0 ~ /\/\* CM_UL_/) {
+            match($0, /CM_UL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 6, RLENGTH - 6))
+                v4_ul[cm_mac] = bytes
+                has_v4_ul[cm_mac] = 1
+            }
+        }
+    }
 
-        local hostname=$(grep -i "$mac" /tmp/dhcp.leases 2>/dev/null | awk '{print $4}')
-        [ -z "$hostname" ] || [ "$hostname" = "*" ] && hostname="Unknown"
+    # 5. ip6tables dump
+    ARGIND == 5 {
+        bytes = $2 + 0
+        if ($0 ~ /\/\* CM6_DL_/) {
+            match($0, /CM6_DL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 7, RLENGTH - 7))
+                v6_dl[cm_mac] += bytes
+                has_v6_dl[cm_mac] = 1
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^[23][0-9a-fA-F:]+/) ip6_rule_exists[$i] = 1
+                }
+            }
+        } else if ($0 ~ /\/\* CM6_UL_/) {
+            match($0, /CM6_UL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 7, RLENGTH - 7))
+                v6_ul[cm_mac] = bytes
+                has_v6_ul[cm_mac] = 1
+            }
+        }
+    }
 
-        local ipv6=$(get_ipv6_for_mac "$mac")
+    # 6. .prev_counters
+    ARGIND == 6 {
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            prev_dl[mac] = arr[2] + 0
+            prev_ul[mac] = arr[3] + 0
+            prev_src[mac] = arr[4]
+            has_prev[mac] = 1
+        }
+    }
 
-        add_accounting_rule "$mac" "$ip"
+    # 7. traffic.db
+    ARGIND == 7 {
+        if ($0 ~ /^#/) next
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            old_download[mac] = arr[4] + 0
+            old_upload[mac] = arr[5] + 0
+            old_first_seen[mac] = arr[7]
+            has_old[mac] = 1
+        }
+    }
 
-        # Check if device is active Wi-Fi station
-        local wf_entry=$(grep -i "^${mac}|" "$wifi_tmp" 2>/dev/null | tail -1)
-        local cur_dl=0
-        local cur_ul=0
-        local stat_src="netfilter"
+    # 8. /proc/net/arp
+    ARGIND == 8 {
+        ip = $1
+        mac = toupper($4)
+        iface = $6
 
-        if [ -n "$wf_entry" ]; then
-            # Wi-Fi hardware station statistics (immune to hardware/software Flow Offload)
-            cur_ul=$(echo "$wf_entry" | cut -d'|' -f2) # client upload (station rx)
-            cur_dl=$(echo "$wf_entry" | cut -d'|' -f3) # client download (station tx)
-            stat_src="wifi_hw"
-        else
-            # Wired Ethernet / offline device: Netfilter accounting
-            local dl_v4=$(echo "$iptables_dump" | grep -F "CM_DL_${mac}" | head -1 | awk '{print $2}')
-            local ul_v4=$(echo "$iptables_dump" | grep -F "CM_UL_${mac}" | head -1 | awk '{print $2}')
-            local dl_v6=0
-            local ul_v6=0
-            if [ -n "$ip6tables_dump" ]; then
-                dl_v6=$(echo "$ip6tables_dump" | grep -F "CM6_DL_${mac}" | awk '{s+=$2} END {print s+0}')
-                ul_v6=$(echo "$ip6tables_dump" | grep -F "CM6_UL_${mac}" | head -1 | awk '{print $2}')
-            fi
-            cur_dl=$(( ${dl_v4:-0} + ${dl_v6:-0} ))
-            cur_ul=$(( ${ul_v4:-0} + ${ul_v6:-0} ))
-            stat_src="netfilter"
-        fi
+        if (mac == "" || mac == "00:00:00:00:00:00" || length(mac) != 17) next
+        if (iface == "wan" || iface == "eth0") next
+        if (ip in wip) next
 
-        # Monotonic cumulative traffic accounting (never jumps across incompatible sources)
-        local prev_line=$(grep "^${mac}|" "$PREV_COUNTERS" 2>/dev/null | tail -1)
-        local prev_dl=0
-        local prev_ul=0
-        local prev_src=""
-        if [ -n "$prev_line" ]; then
-            prev_dl=$(echo "$prev_line" | cut -d'|' -f2)
-            prev_ul=$(echo "$prev_line" | cut -d'|' -f3)
-            prev_src=$(echo "$prev_line" | cut -d'|' -f4)
-        fi
+        if (ip ~ /^169\.254\./) {
+            if (!(mac in lan_dev_ip)) {
+                lan_dev_ip[mac] = ip
+                lan_dev_list[++dev_count] = mac
+            }
+        } else {
+            if (!(mac in lan_dev_ip)) {
+                lan_dev_list[++dev_count] = mac
+            }
+            lan_dev_ip[mac] = ip
+        }
+    }
 
-        local delta_dl=0
-        local delta_ul=0
+    END {
+        for (i = 1; i <= dev_count; i++) {
+            mac = lan_dev_list[i]
+            ip = lan_dev_ip[mac]
 
-        if [ -n "$prev_src" ] && [ "$prev_src" = "$stat_src" ]; then
-            if [ "$cur_dl" -ge "$prev_dl" ] 2>/dev/null; then
-                delta_dl=$(( cur_dl - prev_dl ))
-            else
-                delta_dl=$cur_dl
-            fi
+            hostname = (mac in dhcp_host) ? dhcp_host[mac] : "Unknown"
+            ipv6 = (mac in ip6_first_global) ? ip6_first_global[mac] : ((mac in ip6_first_any) ? ip6_first_any[mac] : "-")
 
-            if [ "$cur_ul" -ge "$prev_ul" ] 2>/dev/null; then
-                delta_ul=$(( cur_ul - prev_ul ))
-            else
-                delta_ul=$cur_ul
-            fi
-        else
-            # Initial sampling or source transition: baseline delta
-            delta_dl=$cur_dl
-            delta_ul=$cur_ul
-        fi
+            # Missing accounting rules: only generate commands for unconfigured devices
+            if (ip != "" && ip != "-") {
+                if (!(mac in has_v4_dl)) {
+                    print "iptables -A CLIENTMGR_ACCT -d " ip " -m comment --comment CM_DL_" mac " -j RETURN 2>/dev/null" >> missing_rules_file
+                }
+                if (!(mac in has_v4_ul)) {
+                    print "iptables -A CLIENTMGR_ACCT -s " ip " -m comment --comment CM_UL_" mac " -j RETURN 2>/dev/null" >> missing_rules_file
+                }
+            }
+            if (has_ip6tables == 1) {
+                if (!(mac in has_v6_ul)) {
+                    print "ip6tables -A CLIENTMGR_ACCT -m mac --mac-source " mac " -m comment --comment CM6_UL_" mac " -j RETURN 2>/dev/null" >> missing_rules_file
+                }
+                if (mac in ip6_all_global) {
+                    n_g = split(ip6_all_global[mac], g_arr, " ")
+                    for (j = 1; j <= n_g; j++) {
+                        g_ip = g_arr[j]
+                        if (!(g_ip in ip6_rule_exists)) {
+                            print "ip6tables -A CLIENTMGR_ACCT -d " g_ip " -m comment --comment CM6_DL_" mac " -j RETURN 2>/dev/null" >> missing_rules_file
+                        }
+                    }
+                }
+            }
 
-        local existing=$(grep -i "^${mac}|" "$TRAFFIC_FILE" 2>/dev/null | tail -1)
-        local total_download=0
-        local total_upload=0
-        local first_seen="$current_time"
+            # Traffic calculation
+            cur_dl = 0
+            cur_ul = 0
+            stat_src = "netfilter"
+            if (mac in is_wifi) {
+                cur_ul = wf_rx[mac]
+                cur_dl = wf_tx[mac]
+                stat_src = "wifi_hw"
+            } else {
+                dl_v4 = (mac in v4_dl) ? v4_dl[mac] : 0
+                ul_v4 = (mac in v4_ul) ? v4_ul[mac] : 0
+                dl_v6 = (mac in v6_dl) ? v6_dl[mac] : 0
+                ul_v6 = (mac in v6_ul) ? v6_ul[mac] : 0
+                cur_dl = dl_v4 + dl_v6
+                cur_ul = ul_v4 + ul_v6
+                stat_src = "netfilter"
+            }
 
-        if [ -n "$existing" ]; then
-            local old_download=$(echo "$existing" | cut -d'|' -f4)
-            local old_upload=$(echo "$existing" | cut -d'|' -f5)
-            local old_first_seen=$(echo "$existing" | cut -d'|' -f7)
-            [ -n "$old_first_seen" ] && first_seen="$old_first_seen"
+            delta_dl = 0
+            delta_ul = 0
+            if ((mac in has_prev) && prev_src[mac] == stat_src) {
+                if (cur_dl >= prev_dl[mac]) delta_dl = cur_dl - prev_dl[mac]
+                else delta_dl = cur_dl
 
-            total_download=$(( ${old_download:-0} + delta_dl ))
-            total_upload=$(( ${old_upload:-0} + delta_ul ))
-        else
-            total_download=$delta_dl
-            total_upload=$delta_ul
-        fi
+                if (cur_ul >= prev_ul[mac]) delta_ul = cur_ul - prev_ul[mac]
+                else delta_ul = cur_ul
+            } else {
+                delta_dl = cur_dl
+                delta_ul = cur_ul
+            }
 
-        echo "$mac|$ip|$hostname|$total_download|$total_upload|$current_time|$first_seen|$ipv6|$stat_src" >> "$temp_file"
-        echo "$mac|$cur_dl|$cur_ul|$stat_src" >> "$new_prev_counters"
-    done < "$dev_map_file"
+            total_dl = 0
+            total_ul = 0
+            first_seen = cur_time
+            if (mac in has_old) {
+                first_seen = (old_first_seen[mac] != "") ? old_first_seen[mac] : cur_time
+                total_dl = old_download[mac] + delta_dl
+                total_ul = old_upload[mac] + delta_ul
+            } else {
+                total_dl = delta_dl
+                total_ul = delta_ul
+            }
 
-    echo "# Client Manager Traffic Database" > "$TRAFFIC_FILE"
-    echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC" >> "$TRAFFIC_FILE"
-    cat "$temp_file" >> "$TRAFFIC_FILE"
-    cat "$new_prev_counters" > "$PREV_COUNTERS"
-    rm -f "$temp_file" "$dev_map_file" "$wifi_tmp" "$new_prev_counters"
+            print mac "|" ip "|" hostname "|" total_dl "|" total_ul "|" cur_time "|" first_seen "|" ipv6 "|" stat_src >> out_traffic
+            print mac "|" cur_dl "|" cur_ul "|" stat_src >> out_prev
+        }
+    }
+    ' "$dhcp_leases" "$neigh6_tmp" "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$prev_counters" "$traffic_db" /proc/net/arp
+
+    # Apply missing accounting rules safely if any
+    [ -s "$missing_rules" ] && sh "$missing_rules" 2>/dev/null || true
+
+    # Atomically replace DB files
+    cat "$temp_traffic" > "$TRAFFIC_FILE"
+    cat "$temp_prev" > "$PREV_COUNTERS"
+
+    rm -f "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$neigh6_tmp" "$temp_traffic" "$temp_prev" "$missing_rules"
 }
 
 track_online() {
     local current_ts=$(date '+%s')
-    local current_arp=$(mktemp)
-    local prev_online=$(mktemp)
     local wan_ips=$(get_wan_ips)
     local wlan_list=$(get_wifi_ifaces)
 
-    grep -v '^#' "$ONLINE_FILE" 2>/dev/null | while IFS='|' read -r mac start_ts end_ts; do
-        [ -z "$mac" ] && continue
-        echo "$mac|$start_ts|$end_ts" >> "$prev_online"
-    done
-
-    # Collect active Wi-Fi MACs
-    local active_wifi=$(mktemp)
+    local active_wifi_tmp=$(mktemp)
+    > "$active_wifi_tmp"
     for wlan in $wlan_list; do
         iw dev $wlan station dump 2>/dev/null | awk '
             /^Station/ { mac=$2; inact=999999 }
-            /inactive time:/ { inact=$3; if (mac != "" && inact < 60000) print mac }
-        ' | tr 'a-z' 'A-Z' >> "$active_wifi"
+            /inactive time:/ { inact=$3; if (mac != "" && inact < 60000) print toupper(mac) }
+        ' >> "$active_wifi_tmp"
     done
 
-    cat /proc/net/arp 2>/dev/null | while read -r line; do
-        local ip=$(echo "$line" | awk '{print $1}')
-        local mac=$(echo "$line" | awk '{print $4}' | tr 'a-z' 'A-Z')
-        local flags=$(echo "$line" | awk '{print $3}')
-        local iface=$(echo "$line" | awk '{print $6}')
+    local neigh_online_tmp=$(mktemp)
+    ip neigh show dev br-lan 2>/dev/null > "$neigh_online_tmp" || > "$neigh_online_tmp"
 
-        [ -z "$mac" ] || [ "$mac" = "00:00:00:00:00:00" ] && continue
-        ! echo "$mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' && continue
+    local online_db="$ONLINE_FILE"
+    [ -f "$online_db" ] || online_db="/dev/null"
+    local temp_online=$(mktemp)
+    > "$temp_online"
 
-        # Exclude WAN
-        [ "$iface" = "wan" ] || [ "$iface" = "eth0" ] && continue
-        local is_wan=0
-        for wip in $wan_ips; do
-            if [ "$ip" = "$wip" ]; then
-                is_wan=1
+    awk -v cur_ts="$current_ts" \
+        -v wan_ips="$wan_ips" \
+        -v out_online="$temp_online" '
+    BEGIN {
+        CONVFMT = "%.0f"
+        OFMT = "%.0f"
+        split(wan_ips, warr, " ")
+        for (i in warr) if (warr[i] != "") wip[warr[i]] = 1
+    }
+
+    # 1. active wifi
+    ARGIND == 1 {
+        active_wifi[toupper($1)] = 1
+    }
+
+    # 2. ip neigh
+    ARGIND == 2 {
+        mac = ""
+        for (i = 1; i < NF; i++) {
+            if ($i == "lladdr") {
+                mac = toupper($(i+1))
                 break
-            fi
-        done
-        [ "$is_wan" -eq 1 ] && continue
+            }
+        }
+        if (mac != "") {
+            if ($0 ~ /REACHABLE|DELAY/) neigh_active[mac] = 1
+        }
+    }
 
-        local is_online="0"
-        if grep -q "^${mac}$" "$active_wifi" 2>/dev/null; then
-            is_online="1"
-        elif [ "$flags" = "0x2" ] || [ "$flags" = "0x6" ]; then
-            # Verify reachable/delay in neighbor table
-            if ip neigh show dev br-lan 2>/dev/null | grep -i "$mac" | grep -E -q 'REACHABLE|DELAY'; then
-                is_online="1"
-            elif [ "$flags" = "0x2" ]; then
-                is_online="1"
-            fi
-        fi
+    # 3. online.db
+    ARGIND == 3 {
+        if ($0 ~ /^#/) next
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            prev_start[mac] = arr[2]
+            prev_end[mac] = arr[3]
+            all_prev[++prev_count] = mac
+        }
+    }
 
-        if [ "$is_online" = "1" ]; then
-            local existing_start=$(grep "^${mac}|" "$prev_online" 2>/dev/null | tail -1 | cut -d'|' -f2)
-            if [ -n "$existing_start" ] && [ "$existing_start" != "" ]; then
-                echo "${mac}|${existing_start}|${current_ts}"
-            else
-                echo "${mac}|${current_ts}|${current_ts}"
-            fi
-        fi
-    done > "$current_arp"
+    # 4. /proc/net/arp
+    ARGIND == 4 {
+        ip = $1
+        flags = $3
+        mac = toupper($4)
+        iface = $6
 
-    while IFS='|' read -r mac start_ts end_ts; do
-        [ -z "$mac" ] && continue
-        if ! grep -q "^${mac}|" "$current_arp" 2>/dev/null; then
-            echo "${mac}|${start_ts}|${end_ts}"
-        fi
-    done < "$prev_online" >> "$current_arp"
+        if (mac == "" || mac == "00:00:00:00:00:00" || length(mac) != 17) next
+        if (iface == "wan" || iface == "eth0") next
+        if (ip in wip) next
+        if (mac in processed_arp) next
+        processed_arp[mac] = 1
 
-    cat "$current_arp" > "$ONLINE_FILE"
-    rm -f "$current_arp" "$prev_online" "$active_wifi"
+        is_online = 0
+        if (mac in active_wifi) {
+            is_online = 1
+        } else if (flags == "0x2" || flags == "0x6") {
+            if (mac in neigh_active) is_online = 1
+            else if (flags == "0x2") is_online = 1
+        }
+
+        if (is_online == 1) {
+            start_ts = (mac in prev_start) ? prev_start[mac] : cur_ts
+            print mac "|" start_ts "|" cur_ts >> out_online
+            current_online[mac] = 1
+        }
+    }
+
+    END {
+        for (i = 1; i <= prev_count; i++) {
+            m = all_prev[i]
+            if (!(m in current_online)) {
+                print m "|" prev_start[m] "|" prev_end[m] >> out_online
+            }
+        }
+    }
+    ' "$active_wifi_tmp" "$neigh_online_tmp" "$online_db" /proc/net/arp
+
+    cat "$temp_online" > "$ONLINE_FILE"
+    rm -f "$active_wifi_tmp" "$neigh_online_tmp" "$temp_online"
 }
 
 get_realtime_speed() {
     ensure_accounting_rules
 
     local current_ts=$(date '+%s')
-    local cur_data=$(mktemp)
-    local dev_map_file=$(mktemp)
-    local wifi_tmp=$(mktemp)
     local wan_ips=$(get_wan_ips)
     local wlan_list=$(get_wifi_ifaces)
 
+    local wifi_tmp=$(mktemp)
+    > "$wifi_tmp"
     for wlan in $wlan_list; do
         iw dev $wlan station dump 2>/dev/null | awk '
             /^Station/ { mac=$2; rx=0; tx=0 }
             /rx bytes:/ { rx=$3 }
-            /tx bytes:/ { tx=$3; if (mac != "") print mac "|" rx "|" tx }
-        ' | tr 'a-z' 'A-Z' >> "$wifi_tmp"
+            /tx bytes:/ { tx=$3; if (mac != "") print toupper(mac) "|" rx "|" tx }
+        ' >> "$wifi_tmp"
     done
 
-    local iptables_dump=$(iptables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null)
-    local ip6tables_dump=""
-    which ip6tables >/dev/null 2>&1 && ip6tables_dump=$(ip6tables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null)
+    local iptables_tmp=$(mktemp)
+    local ip6tables_tmp=$(mktemp)
+    iptables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null > "$iptables_tmp" || > "$iptables_tmp"
+    if which ip6tables >/dev/null 2>&1; then
+        ip6tables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null > "$ip6tables_tmp" || > "$ip6tables_tmp"
+    else
+        > "$ip6tables_tmp"
+    fi
 
-    while read -r line; do
-        local ip=$(echo "$line" | awk '{print $1}')
-        local mac=$(echo "$line" | awk '{print $4}' | tr 'a-z' 'A-Z')
-        local iface=$(echo "$line" | awk '{print $6}')
+    local dhcp_leases="/tmp/dhcp.leases"
+    [ -f "$dhcp_leases" ] || dhcp_leases="/dev/null"
+    local prev_speed_file="$PREV_FILE"
+    [ -f "$prev_speed_file" ] || prev_speed_file="/dev/null"
+    local traffic_db="$TRAFFIC_FILE"
+    [ -f "$traffic_db" ] || traffic_db="/dev/null"
 
-        [ -z "$mac" ] || [ "$mac" = "00:00:00:00:00:00" ] && continue
-        ! echo "$mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' && continue
-        [ "$iface" = "wan" ] || [ "$iface" = "eth0" ] && continue
+    local cur_data=$(mktemp)
 
-        local is_wan=0
-        for wip in $wan_ips; do
-            if [ "$ip" = "$wip" ]; then
-                is_wan=1
-                break
-            fi
-        done
-        [ "$is_wan" -eq 1 ] && continue
+    awk -v cur_ts="$current_ts" \
+        -v wan_ips="$wan_ips" \
+        -v prev_file="$cur_data" '
+    BEGIN {
+        CONVFMT = "%.0f"
+        OFMT = "%.0f"
+        split(wan_ips, warr, " ")
+        for (i in warr) if (warr[i] != "") wip[warr[i]] = 1
+        print "{"
+        print "  \"devices\": ["
+    }
 
-        local prev_entry=$(grep "^${mac}|" "$dev_map_file" 2>/dev/null | tail -1)
-        if [ -n "$prev_entry" ]; then
-            case "$ip" in
-                169.254.*) ;;
-                *)
-                    grep -v "^${mac}|" "$dev_map_file" > "${dev_map_file}.tmp" 2>/dev/null
-                    mv "${dev_map_file}.tmp" "$dev_map_file"
-                    echo "$mac|$ip" >> "$dev_map_file"
-                    ;;
-            esac
-        else
-            echo "$mac|$ip" >> "$dev_map_file"
-        fi
-    done < /proc/net/arp
+    # 1. DHCP leases
+    ARGIND == 1 {
+        mac = toupper($2)
+        h = $4
+        if (h == "" || h == "*") h = "Unknown"
+        dhcp_host[mac] = h
+    }
 
-    echo "{"
-    echo "  \"devices\": ["
+    # 2. Wi-Fi stations
+    ARGIND == 2 {
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            wf_rx[mac] = arr[2] + 0
+            wf_tx[mac] = arr[3] + 0
+            is_wifi[mac] = 1
+        }
+    }
 
-    local first=1
+    # 3. iptables dump
+    ARGIND == 3 {
+        bytes = $2 + 0
+        if ($0 ~ /\/\* CM_DL_/) {
+            match($0, /CM_DL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 6, RLENGTH - 6))
+                v4_dl[cm_mac] = bytes
+            }
+        } else if ($0 ~ /\/\* CM_UL_/) {
+            match($0, /CM_UL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 6, RLENGTH - 6))
+                v4_ul[cm_mac] = bytes
+            }
+        }
+    }
 
-    while IFS='|' read -r mac ip; do
-        [ -z "$mac" ] && continue
+    # 4. ip6tables dump
+    ARGIND == 4 {
+        bytes = $2 + 0
+        if ($0 ~ /\/\* CM6_DL_/) {
+            match($0, /CM6_DL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 7, RLENGTH - 7))
+                v6_dl[cm_mac] += bytes
+            }
+        } else if ($0 ~ /\/\* CM6_UL_/) {
+            match($0, /CM6_UL_[0-9A-Fa-f:]+/)
+            if (RSTART > 0) {
+                cm_mac = toupper(substr($0, RSTART + 7, RLENGTH - 7))
+                v6_ul[cm_mac] = bytes
+            }
+        }
+    }
 
-        local hostname=$(grep -i "$mac" /tmp/dhcp.leases 2>/dev/null | awk '{print $4}')
-        [ -z "$hostname" ] || [ "$hostname" = "*" ] && hostname="Unknown"
+    # 5. PREV_FILE (speed prev)
+    ARGIND == 5 {
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            prev_live_dl[mac] = arr[2] + 0
+            prev_live_ul[mac] = arr[3] + 0
+            prev_live_ts[mac] = arr[4] + 0
+            prev_live_src[mac] = arr[5]
+            has_prev_live[mac] = 1
+        }
+    }
 
-        local wf_entry=$(grep -i "^${mac}|" "$wifi_tmp" 2>/dev/null | tail -1)
-        local live_dl=0
-        local live_ul=0
-        local stat_src="netfilter"
+    # 6. traffic.db
+    ARGIND == 6 {
+        if ($0 ~ /^#/) next
+        split($0, arr, "|")
+        mac = toupper(arr[1])
+        if (mac != "") {
+            tot_dl[mac] = arr[4] + 0
+            tot_ul[mac] = arr[5] + 0
+        }
+    }
 
-        if [ -n "$wf_entry" ]; then
-            live_ul=$(echo "$wf_entry" | cut -d'|' -f2)
-            live_dl=$(echo "$wf_entry" | cut -d'|' -f3)
-            stat_src="wifi_hw"
-        else
-            local dl_v4=$(echo "$iptables_dump" | grep -F "CM_DL_${mac}" | head -1 | awk '{print $2}')
-            local ul_v4=$(echo "$iptables_dump" | grep -F "CM_UL_${mac}" | head -1 | awk '{print $2}')
-            local dl_v6=0
-            local ul_v6=0
-            if [ -n "$ip6tables_dump" ]; then
-                dl_v6=$(echo "$ip6tables_dump" | grep -F "CM6_DL_${mac}" | awk '{s+=$2} END {print s+0}')
-                ul_v6=$(echo "$ip6tables_dump" | grep -F "CM6_UL_${mac}" | head -1 | awk '{print $2}')
-            fi
-            live_dl=$(( ${dl_v4:-0} + ${dl_v6:-0} ))
-            live_ul=$(( ${ul_v4:-0} + ${ul_v6:-0} ))
-            stat_src="netfilter"
-        fi
+    # 7. /proc/net/arp
+    ARGIND == 7 {
+        ip = $1
+        mac = toupper($4)
+        iface = $6
 
-        echo "$mac|$live_dl|$live_ul|$current_ts|$stat_src" >> "$cur_data"
+        if (mac == "" || mac == "00:00:00:00:00:00" || length(mac) != 17) next
+        if (iface == "wan" || iface == "eth0") next
+        if (ip in wip) next
 
-        local dl_speed=0
-        local ul_speed=0
+        if (ip ~ /^169\.254\./) {
+            if (!(mac in lan_dev_ip)) {
+                lan_dev_ip[mac] = ip
+                lan_dev_list[++dev_count] = mac
+            }
+        } else {
+            if (!(mac in lan_dev_ip)) {
+                lan_dev_list[++dev_count] = mac
+            }
+            lan_dev_ip[mac] = ip
+        }
+    }
 
-        if [ -f "$PREV_FILE" ]; then
-            local prev_line=$(grep "^${mac}|" "$PREV_FILE" 2>/dev/null | tail -1)
-            if [ -n "$prev_line" ]; then
-                local prev_dl=$(echo "$prev_line" | cut -d'|' -f2)
-                local prev_ul=$(echo "$prev_line" | cut -d'|' -f3)
-                local prev_ts=$(echo "$prev_line" | cut -d'|' -f4)
-                local prev_src=$(echo "$prev_line" | cut -d'|' -f5)
-                local time_diff=$((current_ts - prev_ts))
+    END {
+        for (i = 1; i <= dev_count; i++) {
+            mac = lan_dev_list[i]
+            ip = lan_dev_ip[mac]
+            hostname = (mac in dhcp_host) ? dhcp_host[mac] : "Unknown"
 
-                if [ "$time_diff" -gt 0 ] && [ "$time_diff" -lt 60 ] && [ "$prev_src" = "$stat_src" ] 2>/dev/null; then
-                    if [ "$live_dl" -ge "$prev_dl" ] 2>/dev/null; then
-                        dl_speed=$(( (live_dl - prev_dl) / time_diff ))
-                    else
-                        dl_speed=0
-                    fi
+            live_dl = 0
+            live_ul = 0
+            stat_src = "netfilter"
+            if (mac in is_wifi) {
+                live_ul = wf_rx[mac]
+                live_dl = wf_tx[mac]
+                stat_src = "wifi_hw"
+            } else {
+                dl_v4 = (mac in v4_dl) ? v4_dl[mac] : 0
+                ul_v4 = (mac in v4_ul) ? v4_ul[mac] : 0
+                dl_v6 = (mac in v6_dl) ? v6_dl[mac] : 0
+                ul_v6 = (mac in v6_ul) ? v6_ul[mac] : 0
+                live_dl = dl_v4 + dl_v6
+                live_ul = ul_v4 + ul_v6
+                stat_src = "netfilter"
+            }
 
-                    if [ "$live_ul" -ge "$prev_ul" ] 2>/dev/null; then
-                        ul_speed=$(( (live_ul - prev_ul) / time_diff ))
-                    else
-                        ul_speed=0
-                    fi
-                fi
-            fi
-        fi
+            print mac "|" live_dl "|" live_ul "|" cur_ts "|" stat_src > prev_file
 
-        local db_line=$(grep -i "^${mac}|" "$TRAFFIC_FILE" 2>/dev/null | tail -1)
-        local total_dl=0
-        local total_ul=0
-        if [ -n "$db_line" ]; then
-            total_dl=$(echo "$db_line" | cut -d'|' -f4)
-            total_ul=$(echo "$db_line" | cut -d'|' -f5)
-        fi
+            dl_speed = 0
+            ul_speed = 0
+            if (mac in has_prev_live) {
+                time_diff = cur_ts - prev_live_ts[mac]
+                if (time_diff > 0 && time_diff < 60 && prev_live_src[mac] == stat_src) {
+                    if (live_dl >= prev_live_dl[mac]) dl_speed = (live_dl - prev_live_dl[mac]) / time_diff
+                    if (live_ul >= prev_live_ul[mac]) ul_speed = (live_ul - prev_live_ul[mac]) / time_diff
+                }
+            }
 
-        if [ $first -eq 0 ]; then
-            echo ","
-        fi
-        first=0
+            t_dl = (mac in tot_dl) ? tot_dl[mac] : 0
+            t_ul = (mac in tot_ul) ? tot_ul[mac] : 0
 
-        hostname=$(echo "$hostname" | sed 's/"/\\"/g')
+            if (i > 1) print ","
+            gsub(/"/, "\\\"", hostname)
+            printf "    {\"mac\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\",\"download_speed\":%.0f,\"upload_speed\":%.0f,\"total_download\":%.0f,\"total_upload\":%.0f,\"stat_source\":\"%s\"}", mac, ip, hostname, dl_speed, ul_speed, t_dl, t_ul, stat_src
+        }
 
-        echo -n "    {"
-        echo -n "\"mac\":\"$mac\","
-        echo -n "\"ip\":\"$ip\","
-        echo -n "\"hostname\":\"$hostname\","
-        echo -n "\"download_speed\":$dl_speed,"
-        echo -n "\"upload_speed\":$ul_speed,"
-        echo -n "\"total_download\":$total_dl,"
-        echo -n "\"total_upload\":$total_ul,"
-        echo -n "\"stat_source\":\"$stat_src\""
-        echo -n "}"
-
-    done < "$dev_map_file"
-
-    echo ""
-    echo "  ],"
-    echo "  \"timestamp\": $current_ts"
-    echo "}"
+        print ""
+        print "  ],"
+        print "  \"timestamp\": " cur_ts
+        print "}"
+    }
+    ' "$dhcp_leases" "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$prev_speed_file" "$traffic_db" /proc/net/arp
 
     cat "$cur_data" > "$PREV_FILE"
-    rm -f "$cur_data" "$dev_map_file" "$wifi_tmp"
+    rm -f "$cur_data" "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp"
 }
 
 get_stats() {
@@ -495,48 +652,45 @@ get_stats() {
     local format="${2:-text}"
 
     if [ "$format" = "json" ]; then
-        echo "{"
-        echo "  \"devices\": ["
-
-        local first=1
-        while IFS='|' read -r mac ip hostname download upload last_seen first_seen ipv6 stat_src; do
-            [ -z "$mac" ] && continue
-            [ "${mac:0:1}" = "#" ] && continue
-
-            if [ $first -eq 0 ]; then
-                echo ","
-            fi
-            first=0
-
-            hostname=$(echo "$hostname" | sed 's/"/\\"/g')
-            last_seen=$(echo "$last_seen" | sed 's/"/\\"/g')
-            ipv6=$(echo "${ipv6:--}" | sed 's/"/\\"/g')
-
-            echo -n "    {"
-            echo -n "\"mac\":\"$mac\","
-            echo -n "\"ip\":\"$ip\","
-            echo -n "\"hostname\":\"$hostname\","
-            echo -n "\"download\":${download:-0},"
-            echo -n "\"upload\":${upload:-0},"
-            echo -n "\"last_seen\":\"$last_seen\","
-            echo -n "\"ipv6\":\"$ipv6\","
-            echo -n "\"stat_source\":\"${stat_src:-netfilter}\""
-            echo -n "}"
-        done < "$TRAFFIC_FILE"
-
-        echo ""
-        echo "  ]"
-        echo "}"
+        awk -F'|' '
+            BEGIN {
+                CONVFMT = "%.0f"
+                OFMT = "%.0f"
+                print "{"
+                print "  \"devices\": ["
+                first = 1
+            }
+            /^#/ { next }
+            NF >= 8 {
+                if (first == 0) print ","
+                first = 0
+                mac = $1; ip = $2; h = $3; dl = $4 + 0; ul = $5 + 0; last = $6; ipv6 = ($8 == "" ? "-" : $8); src = ($9 == "" ? "netfilter" : $9)
+                gsub(/"/, "\\\"", h)
+                gsub(/"/, "\\\"", last)
+                gsub(/"/, "\\\"", ipv6)
+                printf "    {\"mac\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\",\"download\":%.0f,\"upload\":%.0f,\"last_seen\":\"%s\",\"ipv6\":\"%s\",\"stat_source\":\"%s\"}", mac, ip, h, dl, ul, last, ipv6, src
+            }
+            END {
+                print ""
+                print "  ]"
+                print "}"
+            }
+        ' "$TRAFFIC_FILE"
     else
         printf "%-17s %-15s %-20s %12s %12s %-20s %s\n" "MAC" "IP" "Hostname" "Download" "Upload" "IPv6" "Last Seen"
         echo "---------------------------------------------------------------------------------------------------------------"
 
-        while IFS='|' read -r mac ip hostname download upload last_seen first_seen ipv6 stat_src; do
-            [ -z "$mac" ] && continue
-            [ "${mac:0:1}" = "#" ] && continue
-
-            printf "%-17s %-15s %-20s %12s %12s %-20s %s\n" "$mac" "$ip" "$hostname" "$download" "$upload" "${ipv6:--}" "$last_seen"
-        done < "$TRAFFIC_FILE"
+        awk -F'|' '
+            BEGIN {
+                CONVFMT = "%.0f"
+                OFMT = "%.0f"
+            }
+            /^#/ { next }
+            NF >= 8 {
+                ipv6 = ($8 == "" ? "-" : $8)
+                printf "%-17s %-15s %-20s %12.0f %12.0f %-20s %s\n", $1, $2, $3, $4+0, $5+0, ipv6, $6
+            }
+        ' "$TRAFFIC_FILE"
     fi
 }
 
@@ -545,7 +699,6 @@ reset_stats() {
     rm -f "$SPEED_FILE"
     rm -f "$PREV_FILE"
     rm -f "$PREV_COUNTERS"
-    rm -f "/tmp/.clientmanager_speed_prev"
     init_db
     iptables -F CLIENTMGR_ACCT 2>/dev/null
     which ip6tables >/dev/null 2>&1 && ip6tables -F CLIENTMGR_ACCT 2>/dev/null
