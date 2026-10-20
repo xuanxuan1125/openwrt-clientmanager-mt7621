@@ -2,6 +2,36 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 / OpenWrt 22.03 Lua LuCI environment will be documented in this file.
 
+## [1.1.0-4] - 2026-10-20 (Realtime Speed Fixes, Column Sorting, Vendor Detection & LF Hardening)
+
+### Fixed
+- **32-bit MIPS Lua Integer Overflow in Realtime Counter**:
+  - Replaced `string.format("%d", ...)` with `string.format("%.0f", ...)` across `luasrc/controller/clientmanager.lua` when emitting byte counters. In 32-bit MIPS Lua 5.1, numbers exceeding 2.147 GiB ($2^{31} - 1$) caused `integer expected, got number` fatal runtime errors and HTTP 500 crashes.
+  - Standardized state parsing pattern to `([^|]+)` to safely handle massive double-precision counters and microsecond timestamps.
+  - Hardened CSV export counter formatting with `%.0f` to prevent truncation.
+- **Microsecond High-Precision Timestamp & Concurrency Defense**:
+  - Integrated `nixio.gettimeofday()` for microsecond-accurate time intervals, eliminating integer rounding jitter in `realtime` bandwidth calculations.
+  - Enforced concurrency guard ($dt \le 0.05\,\text{s}$) to preserve baseline counters under high-frequency browser polling.
+  - Implemented atomic state updates using `.tmp` scratch files and `os.rename()` to prevent zero-byte truncation under concurrent access.
+- **IPv6 Netfilter Accounting Rule Parsing**:
+  - Relaxed iptables rule regex to support IPv6 lines where the `opt` column is omitted, restoring download byte counting for IPv6 connections.
+- **CRLF Lexical Syntax Error in LuCI C Template Parser**:
+  - Enforced Linux `LF` line endings across all `.htm`, `.lua`, `.sh` files to eliminate the LuCI `unfinished string near '"'` crash caused by carriage returns inside string literals.
+
+### Added
+- **Multi-Column Click-to-Sort on Overview Table**:
+  - Enabled interactive sorting on Realtime Download, Realtime Upload, Total Download, and Total Upload columns.
+  - Supports toggling between descending (`↓`) and ascending (`↑`) orders, defaulting to descending upon column switch.
+  - Sorts by raw numerical values (Bytes/s and Bytes) rather than formatted display strings.
+  - Preserves table sorting order dynamically during 3-second auto-refresh cycles without DOM teardown or losing button event bindings.
+  - Stable sort preserves order for devices with identical rates.
+- **Heuristic Vendor Brand Detection for Randomized MAC Addresses**:
+  - Added heuristic recognition for randomized MAC addresses based on unambiguous device hostname prefixes (e.g., `Xiaomi-13` → 小米, `Redmi` → 小米 Redmi, `HONOR` → 荣耀, `iPhone` → 苹果).
+  - Included a native tooltip clarifying that brand inference is based on device name heuristics rather than hardware OUI verification.
+  - Retained strict OUI database lookups for standard (non-randomized) MAC addresses.
+- **Repository-Wide LF Line Ending Protection (`.gitattributes`)**:
+  - Added repository-level `.gitattributes` enforcing `eol=lf` for `.lua`, `.htm`, `.sh`, `.js`, `.css`, `.py`, `.po`, and `.json`.
+
 ## [1.1.0-3] - 2026-10-20 (Zero-Fork Architecture & CPU Load Elimination)
 
 ### Optimized & Performance
