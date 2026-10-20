@@ -384,7 +384,7 @@ function api_export_traffic()
 		http.write("Device Name,MAC Address,IPv4 Address,IPv6 Address,Download (bytes),Upload (bytes),Total (bytes),Last Seen\n")
 		if stats and stats.devices then
 			for _, dev in ipairs(stats.devices) do
-				http.write(string.format('%s,%s,%s,%s,%d,%d,%d,%s\n',
+				http.write(string.format('%s,%s,%s,%s,%.0f,%.0f,%.0f,%s\n',
 					dev.hostname or "Unknown",
 					dev.mac or "",
 					dev.ip or "",
@@ -593,6 +593,10 @@ function api_realtime_speed()
 	local nixio = require("nixio")
 	local fs = nixio.fs
 	local cur_ts = os.time()
+	if nixio.gettimeofday then
+		local sec, usec = nixio.gettimeofday()
+		cur_ts = sec + (usec / 1000000)
+	end
 	local prev_file = "/tmp/.clientmanager_speed_prev"
 
 	-- Read previous samples from RAM
@@ -600,7 +604,7 @@ function api_realtime_speed()
 	local pf = io.open(prev_file, "r")
 	if pf then
 		for line in pf:lines() do
-			local mac, dl, ul, ts = line:match("^([^|]+)|(%d+)|(%d+)|(%d+)")
+			local mac, dl, ul, ts = line:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)")
 			if mac then
 				prev_data[mac:lower()] = {
 					dl = tonumber(dl) or 0,
@@ -666,8 +670,7 @@ function api_realtime_speed()
 	local p_ipt = io.popen("iptables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null; ip6tables -L CLIENTMGR_ACCT -v -n -x 2>/dev/null")
 	if p_ipt then
 		for line in p_ipt:lines() do
-			local pkts, bytes, target, prot, opt, inp, outp, src, dst, comment =
-				line:match("^%s*(%d+)%s+(%d+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+/%*%s*(.-)%s*%*/")
+			local bytes, comment = line:match("^%s*%d+%s+(%d+).*/%*%s*(CM6?_[DU]L_%S+)%s*%*/")
 			if comment and bytes then
 				local b = tonumber(bytes) or 0
 				local dir, mac = comment:match("^CM6?_([DU]L)_(%S+)$")
@@ -744,23 +747,29 @@ function api_realtime_speed()
 					local dl_speed = 0
 					local ul_speed = 0
 					local pentry = prev_data[ml]
+					local sample_ts = cur_ts
 					if pentry and pentry.ts > 0 then
 						local dt = cur_ts - pentry.ts
-						if dt > 0 and dt < 60 then
+						if dt > 0.05 and dt < 60 then
 							if cur_dl >= pentry.dl then
 								dl_speed = math.floor((cur_dl - pentry.dl) / dt)
 							else
 								dl_speed = 0
 							end
-							if cur_ul >= pentry.ul then
+						if cur_ul >= pentry.ul then
 								ul_speed = math.floor((cur_ul - pentry.ul) / dt)
 							else
 								ul_speed = 0
 							end
+						elseif dt <= 0.05 then
+							-- Preserve previous baseline on too-frequent/concurrent queries
+							cur_dl = pentry.dl
+							cur_ul = pentry.ul
+							sample_ts = pentry.ts
 						end
 					end
 
-					cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = cur_ts, source = stat_source }
+					cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = sample_ts, source = stat_source }
 
 					-- Cumulative traffic totals (monotonic from database)
 					local c_entry = cumulative_db[ml] or { download = 0, upload = 0 }
@@ -784,13 +793,15 @@ function api_realtime_speed()
 		af:close()
 	end
 
-	-- Save samples to RAM file
-	local cur_f = io.open(prev_file, "w")
+	-- Save samples to RAM file safely and atomically
+	local tmp_file = prev_file .. ".tmp"
+	local cur_f = io.open(tmp_file, "w")
 	if cur_f then
 		for ml, s in pairs(cur_samples) do
-			cur_f:write(string.format("%s|%d|%d|%d|%s\n", ml, s.dl, s.ul, s.ts, s.source or ""))
+			cur_f:write(string.format("%s|%.0f|%.0f|%.3f|%s\n", ml, s.dl or 0, s.ul or 0, s.ts or 0, s.source or ""))
 		end
 		cur_f:close()
+		os.rename(tmp_file, prev_file)
 	end
 
 	http.write_json({
@@ -808,6 +819,89 @@ function is_randomized_mac(mac)
 		return true
 	end
 	return false
+end
+
+local function starts_with_brand(h, brand)
+	local len = #brand
+	if h:sub(1, len) ~= brand then
+		return false
+	end
+	if #h == len then
+		return true
+	end
+	local next_char = h:sub(len + 1, len + 1)
+	return next_char:match("[-_%s%d]") ~= nil
+end
+
+local function starts_with_subbrand(h, brand, subbrand)
+	if not starts_with_brand(h, brand) then return false end
+	local rem = h:sub(#brand + 1)
+	rem = rem:match("^[-_%s]*(.*)$") or ""
+	return starts_with_brand(rem, subbrand)
+end
+
+function guess_vendor_by_hostname(hostname)
+	if not hostname or hostname == "" or hostname == "Unknown" or hostname == "*" then
+		return nil
+	end
+	local h = hostname:lower()
+
+	-- 1. 小米 Redmi
+	if starts_with_brand(h, "redmi") then
+		return "小米 Redmi（设备名推测）"
+	end
+
+	-- 2. 小米 (Xiaomi / Mi)
+	if starts_with_brand(h, "xiaomi") or
+	   starts_with_subbrand(h, "mi", "pad") or
+	   starts_with_subbrand(h, "mi", "mix") or
+	   starts_with_subbrand(h, "mi", "note") or
+	   (h:sub(1, 2) == "mi" and h:sub(3):match("^[-_%s]*%d+")) then
+		return "小米（设备名推测）"
+	end
+
+	-- 3. 荣耀 (Honor)
+	if starts_with_brand(h, "honor") then
+		return "荣耀（设备名推测）"
+	end
+
+	-- 4. 苹果 (iPhone / iPad / MacBook / Apple)
+	if starts_with_brand(h, "iphone") or
+	   starts_with_brand(h, "ipad") or
+	   starts_with_brand(h, "macbook") or
+	   starts_with_brand(h, "apple") then
+		return "苹果（设备名推测）"
+	end
+
+	-- 5. 华为 (Huawei / Mate / Nova)
+	if starts_with_brand(h, "huawei") or
+	   starts_with_brand(h, "mate") or
+	   starts_with_brand(h, "nova") then
+		return "华为（设备名推测）"
+	end
+
+	-- 6. OPPO / 一加 / Realme
+	if starts_with_brand(h, "oppo") then
+		return "OPPO（设备名推测）"
+	elseif starts_with_brand(h, "oneplus") then
+		return "一加（设备名推测）"
+	elseif starts_with_brand(h, "realme") then
+		return "realme（设备名推测）"
+	end
+
+	-- 7. vivo / iQOO
+	if starts_with_brand(h, "vivo") then
+		return "vivo（设备名推测）"
+	elseif starts_with_brand(h, "iqoo") then
+		return "iQOO（设备名推测）"
+	end
+
+	-- 8. 三星 (Samsung / Galaxy)
+	if starts_with_brand(h, "samsung") or starts_with_brand(h, "galaxy") then
+		return "三星（设备名推测）"
+	end
+
+	return nil
 end
 
 function get_connected_devices()
@@ -986,7 +1080,7 @@ function get_connected_devices()
 		end
 
 		local oui = ml:sub(1, 8):gsub(":", "-"):upper()
-		local vendor = get_vendor_by_oui(oui, ml)
+		local vendor, vendor_is_guess = get_vendor_by_oui(oui, ml, host or d.hostname)
 
 		local is_blocked = false
 		if mode == "whitelist" then
@@ -1017,6 +1111,7 @@ function get_connected_devices()
 			all_ipv6 = d.all_ipv6 or {},
 			hostname = host or "Unknown",
 			vendor = vendor,
+			vendor_is_guess = vendor_is_guess or false,
 			interface = d.interface or "br-lan",
 			is_wifi = d.is_wifi or false,
 			online = d.online or false,
@@ -1048,9 +1143,13 @@ function get_connected_devices()
 	return devices
 end
 
-function get_vendor_by_oui(oui, mac)
+function get_vendor_by_oui(oui, mac, hostname)
 	if is_randomized_mac(mac) then
-		return "随机 MAC / 无法可靠判断厂商"
+		local guessed = guess_vendor_by_hostname(hostname)
+		if guessed then
+			return guessed, true
+		end
+		return "随机 MAC / 无法可靠判断厂商", false
 	end
 
 	local db_path = "/usr/share/clientmanager/oui.txt"
@@ -1100,13 +1199,13 @@ function get_vendor_by_oui(oui, mac)
 		}
 		for k, v in pairs(brand_map) do
 			if vendor:lower():find(k:lower(), 1, true) then
-				return v
+				return v, false
 			end
 		end
-		return vendor
+		return vendor, false
 	end
 
-	return "未知厂商"
+	return "未知厂商", false
 end
 
 function guess_device_type(vendor, hostname)

@@ -44,10 +44,18 @@
                         <th class="cbi-section-table-cell"><%:IPv6 地址%></th>
                         <th class="cbi-section-table-cell"><%:MAC 地址%></th>
                         <th class="cbi-section-table-cell"><%:品牌厂商%></th>
-                        <th class="cbi-section-table-cell"><%:实时下载%></th>
-                        <th class="cbi-section-table-cell"><%:实时上传%></th>
-                        <th class="cbi-section-table-cell"><%:累计下载%></th>
-                        <th class="cbi-section-table-cell"><%:累计上传%></th>
+                        <th class="cbi-section-table-cell sortable-header" id="th-dlSpeed" onclick="sortTable('dlSpeed')" title="<%:点击按实时下载排序%>">
+                            <%:实时下载%> <span class="sort-icon" id="icon-dlSpeed">↕</span>
+                        </th>
+                        <th class="cbi-section-table-cell sortable-header" id="th-ulSpeed" onclick="sortTable('ulSpeed')" title="<%:点击按实时上传排序%>">
+                            <%:实时上传%> <span class="sort-icon" id="icon-ulSpeed">↕</span>
+                        </th>
+                        <th class="cbi-section-table-cell sortable-header" id="th-totalDl" onclick="sortTable('totalDl')" title="<%:点击按累计下载排序%>">
+                            <%:累计下载%> <span class="sort-icon" id="icon-totalDl">↕</span>
+                        </th>
+                        <th class="cbi-section-table-cell sortable-header" id="th-totalUl" onclick="sortTable('totalUl')" title="<%:点击按累计上传排序%>">
+                            <%:累计上传%> <span class="sort-icon" id="icon-totalUl">↕</span>
+                        </th>
                         <th class="cbi-section-table-cell"><%:限速状态%></th>
                         <th class="cbi-section-table-cell"><%:访问控制%></th>
                         <th class="cbi-section-table-cell" style="text-align:center;"><%:操作%></th>
@@ -60,7 +68,12 @@
                     </tr>
                     <% end %>
                     <% for _, device in ipairs(devices) do %>
-                    <tr class="cbi-section-table-row" data-mac="<%=pcdata(device.mac)%>">
+                    <tr class="cbi-section-table-row" id="row-<%=pcdata(device.mac:upper():gsub(':', ''))%>" data-mac="<%=pcdata(device.mac)%>"
+                        data-dl-speed="0"
+                        data-ul-speed="0"
+                        data-total-dl="<%=device.total_download or 0%>"
+                        data-total-ul="<%=device.total_upload or 0%>"
+                        data-initial-index="<%=_%>">
                         <td class="cbi-section-table-cell">
                             <% if device.online then %>
                                 <span class="label success"><%:在线%></span>
@@ -79,7 +92,16 @@
                         <td class="cbi-section-table-cell ip-cell"><%=pcdata(device.ip)%></td>
                         <td class="cbi-section-table-cell ipv6-cell" title="<%=pcdata(device.ipv6)%>"><%=pcdata(device.ipv6)%></td>
                         <td class="cbi-section-table-cell mac-cell"><code><%=pcdata(device.mac:upper())%></code></td>
-                        <td class="cbi-section-table-cell vendor-cell"><%=pcdata(device.vendor)%></td>
+                        <td class="cbi-section-table-cell vendor-cell">
+                            <% if device.vendor_is_guess then %>
+                                <span title="<%:使用随机 MAC，品牌依据设备名称推测，并非 OUI 验证%>" style="cursor:help; border-bottom:1px dotted #888;">
+                                    <%=pcdata(device.vendor)%>
+                                    <span style="font-size:11px; opacity:0.8;">ℹ️</span>
+                                </span>
+                            <% else %>
+                                <%=pcdata(device.vendor)%>
+                            <% end %>
+                        </td>
                         <td class="cbi-section-table-cell speed-cell speed-dl" id="dl-<%=pcdata(device.mac:upper():gsub(':', ''))%>">↓ 0 B/s</td>
                         <td class="cbi-section-table-cell speed-cell speed-ul" id="ul-<%=pcdata(device.mac:upper():gsub(':', ''))%>">↑ 0 B/s</td>
                         <td class="cbi-section-table-cell traffic-cell" id="tdl-<%=pcdata(device.mac:upper():gsub(':', ''))%>"><%=pcdata(string.format('%.2f MB', (device.total_download or 0)/1048576))%></td>
@@ -221,6 +243,64 @@
         }
     }
 
+    var currentSortKey = null;
+    var currentSortOrder = 'desc';
+
+    function sortTable(key) {
+        if (currentSortKey === key) {
+            currentSortOrder = (currentSortOrder === 'desc') ? 'asc' : 'desc';
+        } else {
+            currentSortKey = key;
+            currentSortOrder = 'desc';
+        }
+        updateSortIcons();
+        applyCurrentSort();
+    }
+
+    function updateSortIcons() {
+        var keys = ['dlSpeed', 'ulSpeed', 'totalDl', 'totalUl'];
+        keys.forEach(function(k) {
+            var icon = document.getElementById('icon-' + k);
+            if (icon) {
+                if (currentSortKey === k) {
+                    icon.textContent = currentSortOrder === 'desc' ? ' ↓' : ' ↑';
+                    icon.className = 'sort-icon sort-active';
+                } else {
+                    icon.textContent = ' ↕';
+                    icon.className = 'sort-icon';
+                }
+            }
+        });
+    }
+
+    function applyCurrentSort() {
+        if (!currentSortKey) return;
+        var tbody = document.getElementById('device-list');
+        if (!tbody) return;
+
+        var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr.cbi-section-table-row'));
+        if (rows.length <= 1) return;
+
+        var key = currentSortKey;
+        var isAsc = (currentSortOrder === 'asc');
+
+        rows.sort(function(a, b) {
+            var valA = parseFloat(a.dataset[key]) || 0;
+            var valB = parseFloat(b.dataset[key]) || 0;
+
+            if (valA !== valB) {
+                return isAsc ? (valA - valB) : (valB - valA);
+            }
+            var idxA = parseInt(a.dataset.initialIndex, 10) || 0;
+            var idxB = parseInt(b.dataset.initialIndex, 10) || 0;
+            return idxA - idxB;
+        });
+
+        rows.forEach(function(row) {
+            tbody.appendChild(row);
+        });
+    }
+
     function pollRealtimeSpeed() {
         var statusSpan = document.getElementById('refresh-status');
         if (statusSpan) statusSpan.textContent = '采集中...';
@@ -249,14 +329,30 @@
                         if (ulElem) ulElem.textContent = '↑ ' + formatSpeed(ulSpd);
                         if (tdlElem && dev.total_download !== undefined) tdlElem.textContent = formatBytes(dev.total_download);
                         if (tulElem && dev.total_upload !== undefined) tulElem.textContent = formatBytes(dev.total_upload);
+
+                        var row = document.getElementById('row-' + macKey);
+                        if (row) {
+                            row.dataset.dlSpeed = dlSpd;
+                            row.dataset.ulSpeed = ulSpd;
+                            if (dev.total_download !== undefined) row.dataset.totalDl = parseFloat(dev.total_download) || 0;
+                            if (dev.total_upload !== undefined) row.dataset.totalUl = parseFloat(dev.total_upload) || 0;
+                        }
                     });
 
                     var totDlElem = document.getElementById('total-dl-speed');
                     var totUlElem = document.getElementById('total-ul-speed');
                     if (totDlElem) totDlElem.textContent = formatSpeed(totalDl);
                     if (totUlElem) totUlElem.textContent = formatSpeed(totalUl);
+
+                    if (currentSortKey) {
+                        applyCurrentSort();
+                    }
+                } else if (res && res.error) {
+                    console.warn('[ClientManager] Realtime speed API error:', res.error);
                 }
-            } catch(e) {}
+            } catch(e) {
+                console.error('[ClientManager] Error handling realtime speed:', e, xhr ? xhr.responseText : null);
+            }
         });
     }
 
@@ -445,6 +541,10 @@
     .ip-cell, .mac-cell { font-size: 12px; font-family: monospace; }
     .vendor-cell { font-size: 12px; }
     .speed-cell, .traffic-cell { font-size: 12px; white-space: nowrap; }
+    .sortable-header { cursor: pointer; user-select: none; -webkit-user-select: none; white-space: nowrap; transition: background-color 0.2s; }
+    .sortable-header:hover { background-color: rgba(0, 0, 0, 0.05); }
+    .sort-icon { font-size: 11px; margin-left: 3px; display: inline-block; color: #888; }
+    .sort-icon.sort-active { color: #2dce89; font-weight: bold; }
     .cbi-section-actions { margin-top: 15px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 </style>
 
