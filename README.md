@@ -140,9 +140,9 @@ python scripts/build_ipk.py
 将 `dist/` 中的 IPK 上传至路由器并安装：
 
 ```bash
-scp dist/luci-app-clientmanager_1.1.0-4_all.ipk root@192.168.6.1:/tmp/
+scp dist/luci-app-clientmanager_1.1.0-5_all.ipk root@192.168.6.1:/tmp/
 ssh root@192.168.6.1
-opkg install /tmp/luci-app-clientmanager_1.1.0-4_all.ipk
+opkg install /tmp/luci-app-clientmanager_1.1.0-5_all.ipk
 ```
 
 安装完成后，在浏览器访问路由器管理页面的 **「服务」->「客户端管理」** 即可。
@@ -151,7 +151,7 @@ opkg install /tmp/luci-app-clientmanager_1.1.0-4_all.ipk
 
 ```bash
 # 升级安装
-opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-4_all.ipk
+opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-5_all.ipk
 
 # 清理 LuCI 缓存并重启服务
 rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
@@ -164,6 +164,8 @@ rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
 
 | 文件名 | SHA256 校验和 | 大小 |
 | :--- | :--- | :--- |
+| `luci-app-clientmanager_1.1.0-5_all.ipk` | `af351d8f7379f73439dad3978e077e92b269539d7d429fcee5eeb19d24cbb950` | 39,430 Bytes |
+| `luci-app-clientmanager_1.1.0-5_all.ipk.sha256` | `ec87c2923ce2b088be25b9ca5689ff793ed952aba38d73154fecc41d4f6be286` | 105 Bytes |
 | `luci-app-clientmanager_1.1.0-4_all.ipk` | `2e4dd10040c9603878d3da50c71a47254f9d089047faf88d65681a0baa2f5288` | 37,126 Bytes |
 | `luci-app-clientmanager_1.1.0-4_all.ipk.sha256` | `5be8838959135a3564294dbce7d0e21cf301070f3c0f67510aec52aae4a1627a` | 105 Bytes |
 | `luci-app-clientmanager_1.1.0-3_all.ipk` | `20b0f019ddd569c3607d950c853f39cb7d6c49af44e88992171e8e49e18bed20` | 35,242 Bytes |

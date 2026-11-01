@@ -60,8 +60,9 @@ with tarfile.open(fileobj=data_buf, mode='w:gz', format=tarfile.GNU_FORMAT) as t
     # Add luasrc -> /usr/lib/lua/luci/
     luasrc_base = os.path.join(REPO_ROOT, "luasrc")
     for root, dirs, files in os.walk(luasrc_base):
+        dirs.sort()
         rel = os.path.relpath(root, luasrc_base).replace('\\', '/')
-        for f in files:
+        for f in sorted(files):
             full = os.path.join(root, f)
             with open(full, 'rb') as fh:
                 content = fh.read()
@@ -71,8 +72,9 @@ with tarfile.open(fileobj=data_buf, mode='w:gz', format=tarfile.GNU_FORMAT) as t
     # Add root/ -> /
     root_base = os.path.join(REPO_ROOT, "root")
     for root, dirs, files in os.walk(root_base):
+        dirs.sort()
         rel = os.path.relpath(root, root_base).replace('\\', '/')
-        for f in files:
+        for f in sorted(files):
             full = os.path.join(root, f)
             with open(full, 'rb') as fh:
                 content = fh.read()
@@ -183,3 +185,10 @@ with open(OUTPUT_SHA256, "w", encoding="utf-8") as f:
     f.write(f"{sha256}  {os.path.basename(OUTPUT_IPK)}\n")
 
 print(f"Generated SHA256: {sha256}")
+
+if "GITHUB_OUTPUT" in os.environ:
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        out.write(f"pkg_ver={PKG_VER}\n")
+        out.write(f"ipk_name={os.path.basename(OUTPUT_IPK)}\n")
+        out.write(f"sha_name={os.path.basename(OUTPUT_SHA256)}\n")
+    print(f"Recorded outputs to GITHUB_OUTPUT: pkg_ver={PKG_VER}, ipk_name={os.path.basename(OUTPUT_IPK)}")

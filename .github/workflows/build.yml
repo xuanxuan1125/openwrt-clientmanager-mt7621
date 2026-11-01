@@ -12,6 +12,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     name: "Build Universal IPK (Architecture: all)"
+    outputs:
+      pkg_ver: ${{ steps.build_ipk.outputs.pkg_ver }}
+      ipk_name: ${{ steps.build_ipk.outputs.ipk_name }}
+      sha_name: ${{ steps.build_ipk.outputs.sha_name }}
 
     steps:
       - name: Checkout repository
@@ -25,17 +29,18 @@ jobs:
           python-version: '3.11'
 
       - name: Build Official OpenWrt IPK
+        id: build_ipk
         run: |
           python3 scripts/build_ipk.py
           ls -la dist/
 
-      - name: Upload Artifacts
+      - name: Upload Current Version Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: luci-app-clientmanager-all
+          name: luci-app-clientmanager-${{ steps.build_ipk.outputs.pkg_ver }}
           path: |
-            dist/*.ipk
-            dist/*.sha256
+            dist/${{ steps.build_ipk.outputs.ipk_name }}
+            dist/${{ steps.build_ipk.outputs.sha_name }}
           retention-days: 90
 
   release:
@@ -46,16 +51,16 @@ jobs:
       contents: write
 
     steps:
-      - name: Download all artifacts
+      - name: Download Target Version Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: luci-app-clientmanager-all
+          name: luci-app-clientmanager-${{ needs.build.outputs.pkg_ver }}
           path: release_assets
 
-      - name: Create or Update GitHub Release
+      - name: Update GitHub Release Assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release_assets/**/*.ipk
-            release_assets/**/*.sha256
-          generate_release_notes: true
+            release_assets/${{ needs.build.outputs.ipk_name }}
+            release_assets/${{ needs.build.outputs.sha_name }}
+          generate_release_notes: false
