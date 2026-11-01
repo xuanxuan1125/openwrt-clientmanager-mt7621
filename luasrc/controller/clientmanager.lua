@@ -526,19 +526,165 @@ function api_connection_history()
 	})
 end
 
--- Helper to dynamically query wireless interfaces
+-- Helper to dynamically query wireless interfaces (supports mac80211 and mtk proprietary drivers)
 local function get_wireless_interfaces()
+	local wlan_set = {}
 	local wlans = {}
+	local nixio = require("nixio")
+	local fs = nixio.fs
+
+	-- 1. Check bridge members in br-lan with wireless attributes (e.g. ra0, rax0, wlan0)
+	local brif = fs.dir("/sys/class/net/br-lan/brif")
+	if brif then
+		for ifn in brif do
+			if fs.stat("/sys/class/net/" .. ifn .. "/wireless") or fs.stat("/sys/class/net/" .. ifn .. "/phy80211") then
+				if not wlan_set[ifn] and not ifn:match("^apcli") and not ifn:match("^mon") then
+					wlan_set[ifn] = true
+					table.insert(wlans, ifn)
+				end
+			end
+		end
+	end
+
+	-- 2. Check iw dev (mac80211 / nl80211)
 	local p = io.popen("iw dev 2>/dev/null | grep Interface | awk '{print $2}'")
 	if p then
 		for line in p:lines() do
 			local w = line:match("%S+")
-			if w then table.insert(wlans, w) end
+			if w and not wlan_set[w] then
+				wlan_set[w] = true
+				table.insert(wlans, w)
+			end
 		end
 		p:close()
 	end
+
+	-- 3. Check ubus network.wireless as fallback
+	if #wlans == 0 then
+		local ubus = require("ubus").connect()
+		if ubus then
+			local wst = ubus:call("network.wireless", "status", {})
+			if wst then
+				for radio, rdata in pairs(wst) do
+					if type(rdata) == "table" and rdata.interfaces then
+						for _, iface in ipairs(rdata.interfaces) do
+							if iface.ifname and not wlan_set[iface.ifname] then
+								wlan_set[iface.ifname] = true
+								table.insert(wlans, iface.ifname)
+							end
+						end
+					end
+				end
+			end
+			ubus:close()
+		end
+	end
+
 	if #wlans == 0 then wlans = {"wlan0", "wlan1"} end
 	return wlans
+end
+
+-- Helper to collect Wi-Fi stations across drivers (iwinfo + iw dev fallback)
+local function collect_wifi_stations(wlan_list)
+	local stations = {}
+	local nixio = require("nixio")
+	local has_iwinfo = nixio.fs.access("/usr/bin/iwinfo")
+
+	for _, wlan in ipairs(wlan_list) do
+		-- 1. Try iwinfo first (supports mtk proprietary and standard nl80211)
+		if has_iwinfo then
+			local p = io.popen("/usr/bin/iwinfo " .. wlan .. " assoclist 2>/dev/null")
+			if p then
+				for line in p:lines() do
+					local mac, sig, inact = line:match("^([%x:]+)%s+([-%d]+)%s+dBm.*%s+(%d+)%s+ms")
+					if mac and #mac == 17 then
+						local ml = mac:lower()
+						local inact_ms = tonumber(inact) or 0
+						stations[ml] = {
+							mac = ml,
+							interface = wlan,
+							signal = tonumber(sig) or 0,
+							inact_ms = inact_ms,
+							online = (inact_ms < 180000)
+						}
+					end
+				end
+			p:close()
+			end
+		end
+
+		-- 2. Fall back to iw dev station dump
+		local p_iw = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
+		if p_iw then
+			local cur_mac, cur_inact, cur_rx, cur_tx
+			for line in p_iw:lines() do
+				local st = line:match("^Station%s+(%S+)")
+				if st then
+					if cur_mac then
+						local ml = cur_mac:lower()
+						if not stations[ml] then
+							stations[ml] = {
+								mac = ml,
+								interface = wlan,
+								inact_ms = cur_inact or 0,
+								rx = cur_rx or 0,
+								tx = cur_tx or 0,
+								online = (not cur_inact or cur_inact < 180000)
+							}
+						else
+							if cur_rx then stations[ml].rx = cur_rx end
+							if cur_tx then stations[ml].tx = cur_tx end
+						end
+					end
+					cur_mac = st
+					cur_inact = nil
+					cur_rx = 0
+					cur_tx = 0
+				else
+					local inact = line:match("inactive time:%s+(%d+)%s+ms")
+					if inact then cur_inact = tonumber(inact) end
+					local rx = line:match("rx bytes:%s+(%d+)")
+					if rx then cur_rx = tonumber(rx) end
+					local tx = line:match("tx bytes:%s+(%d+)")
+					if tx then cur_tx = tonumber(tx) end
+				end
+			end
+			if cur_mac then
+				local ml = cur_mac:lower()
+				if not stations[ml] then
+					stations[ml] = {
+						mac = ml,
+						interface = wlan,
+						inact_ms = cur_inact or 0,
+						rx = cur_rx or 0,
+						tx = cur_tx or 0,
+						online = (not cur_inact or cur_inact < 180000)
+					}
+				else
+					if cur_rx then stations[ml].rx = cur_rx end
+					if cur_tx then stations[ml].tx = cur_tx end
+				end
+			end
+			p_iw:close()
+		end
+	end
+	return stations
+end
+
+-- Helper to collect Bridge Forwarding Database (FDB) ports
+local function get_bridge_fdb()
+	local fdb_ports = {}
+	local p = io.popen("bridge fdb show 2>/dev/null")
+	if p then
+		for line in p:lines() do
+			local mac, dev = line:match("^([%x:]+)%s+dev%s+(%S+)")
+			if mac and dev and #mac == 17 and dev ~= "self" and not line:match("permanent") then
+				fdb_ports[mac:lower()] = dev
+			end
+		end
+		p:close()
+	end
+	return fdb_ports
 end
 
 -- Helper to dynamically identify LAN bridge members and WAN exclusions
@@ -635,35 +781,10 @@ function api_realtime_speed()
 		df:close()
 	end
 
-	-- Read Wi-Fi stations (hardware driver TX/RX bytes, immune to flow offload)
-	local wifi_stats = {}
+	-- Read Wi-Fi stations & bridge ports (immune to flow offload)
 	local wlan_list = get_wireless_interfaces()
-	for _, wlan in ipairs(wlan_list) do
-		local p = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
-		if p then
-			local cur_mac, cur_rx, cur_tx
-			for line in p:lines() do
-				local st = line:match("^Station%s+(%S+)")
-				if st then
-					if cur_mac then
-						wifi_stats[cur_mac:lower()] = { rx = cur_rx or 0, tx = cur_tx or 0 }
-					end
-					cur_mac = st
-					cur_rx = 0
-					cur_tx = 0
-				else
-					local rx = line:match("rx bytes:%s+(%d+)")
-					if rx then cur_rx = tonumber(rx) end
-					local tx = line:match("tx bytes:%s+(%d+)")
-					if tx then cur_tx = tonumber(tx) end
-				end
-			end
-			if cur_mac then
-				wifi_stats[cur_mac:lower()] = { rx = cur_rx or 0, tx = cur_tx or 0 }
-			end
-			p:close()
-		end
-	end
+	local wifi_stats = collect_wifi_stations(wlan_list)
+	local fdb_ports = get_bridge_fdb()
 
 	-- Read Netfilter counters for wired devices
 	local ipt_bytes = {}
@@ -730,17 +851,29 @@ function api_realtime_speed()
 					local cur_dl = 0
 					local cur_ul = 0
 					local is_wifi = false
+					local conn_type = "unknown"
 					local stat_source = "netfilter"
 					if wifi_stats[ml] then
-						cur_dl = wifi_stats[ml].tx
-						cur_ul = wifi_stats[ml].rx
+						cur_dl = wifi_stats[ml].tx or 0
+						cur_ul = wifi_stats[ml].rx or 0
 						is_wifi = true
-						stat_source = "wifi_hw"
-					elseif ipt_bytes[ml] then
-						cur_dl = ipt_bytes[ml].dl
-						cur_ul = ipt_bytes[ml].ul
-						is_wifi = false
-						stat_source = "netfilter"
+						conn_type = "wifi"
+						stat_source = (cur_dl > 0 or cur_ul > 0) and "wifi_hw" or "netfilter"
+					end
+					if cur_dl == 0 and cur_ul == 0 and ipt_bytes[ml] then
+						cur_dl = ipt_bytes[ml].dl or 0
+						cur_ul = ipt_bytes[ml].ul or 0
+					end
+					if not is_wifi then
+						local fp = fdb_ports[ml]
+						if fp == "ra0" or fp == "rax0" or (fp and fp:match("^wlan")) then
+							is_wifi = true
+							conn_type = "wifi"
+						elseif fp == "eth1" or (fp and (fp:match("^eth") or fp:match("^lan"))) then
+							conn_type = "wired"
+						elseif fp then
+							conn_type = "lan"
+						end
 					end
 
 					-- Real-time speed calculation with reconnection/wrap protection
@@ -785,6 +918,7 @@ function api_realtime_speed()
 						total_download = tot_dl,
 						total_upload = tot_ul,
 						is_wifi = is_wifi,
+						conn_type = conn_type,
 						stat_source = stat_source
 					})
 				end
@@ -985,52 +1119,30 @@ function get_connected_devices()
 		end
 	end
 
+	local wlan_list = get_wireless_interfaces()
+	local wifi_stas = collect_wifi_stations(wlan_list)
+	local fdb_ports = get_bridge_fdb()
+
 	-- Add from Wi-Fi station table
-	for _, wlan in ipairs(get_wireless_interfaces()) do
-		local pf = io.popen("iw dev " .. wlan .. " station dump 2>/dev/null")
-		if pf then
-			local cur_mac, cur_inact
-			for line in pf:lines() do
-				local st = line:match("^Station%s+(%S+)")
-				if st then
-					if cur_mac then
-						local ml = cur_mac:lower()
-						if not dev_map[ml] then
-							dev_map[ml] = { mac = ml, online = false, ipv6 = "-", all_ipv6 = {} }
-						end
-						dev_map[ml].is_wifi = true
-						dev_map[ml].interface = wlan
-						if cur_inact and cur_inact < 60000 then
-							dev_map[ml].online = true
-						end
-					end
-					cur_mac = st
-					cur_inact = nil
-				else
-					local inact = line:match("inactive time:%s+(%d+)%s+ms")
-					if inact then cur_inact = tonumber(inact) end
-				end
-			end
-			if cur_mac then
-				local ml = cur_mac:lower()
-				if not dev_map[ml] then
-					dev_map[ml] = { mac = ml, online = false, ipv6 = "-", all_ipv6 = {} }
-				end
-				dev_map[ml].is_wifi = true
-				dev_map[ml].interface = wlan
-				if cur_inact and cur_inact < 60000 then
-					dev_map[ml].online = true
-				end
-			end
-			pf:close()
+	for ml, sinfo in pairs(wifi_stas) do
+		if not dev_map[ml] then
+			dev_map[ml] = { mac = ml, online = false, ipv6 = "-", all_ipv6 = {} }
+		end
+		dev_map[ml].is_wifi = true
+		dev_map[ml].conn_type = "wifi"
+		dev_map[ml].interface = sinfo.interface
+		if sinfo.online then
+			dev_map[ml].online = true
 		end
 	end
 
-	-- Add from IPv4 / IPv6 neighbors on br-lan
+	-- Add from IPv4 / IPv6 neighbors on br-lan (robust against iproute2 Linux 6.6 trailing format)
 	local neigh_out = sys.exec("ip neigh show dev br-lan 2>/dev/null") or ""
 	for line in neigh_out:gmatch("[^\r\n]+") do
-		local ip, mac, state = line:match("^(%S+)%s+.*lladdr%s+(%S+)%s+(%S+)")
-		if mac and ip and not wan_ips[ip] then
+		local ip = line:match("^(%S+)")
+		local mac = line:match("lladdr%s+([%x:]+)")
+		local state = line:match("(%u+)%s*$")
+		if mac and ip and #mac == 17 and not wan_ips[ip] then
 			local ml = mac:lower()
 			if not dev_map[ml] then
 				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-", all_ipv6 = {} }
@@ -1046,7 +1158,7 @@ function get_connected_devices()
 					dev_map[ml].ip = ip
 				end
 			end
-			if state == "REACHABLE" or state == "DELAY" then
+			if state == "REACHABLE" or state == "DELAY" or state == "PROBE" then
 				dev_map[ml].online = true
 			end
 		end
@@ -1056,7 +1168,7 @@ function get_connected_devices()
 	local arp_table = sys.exec("cat /proc/net/arp 2>/dev/null") or ""
 	for line in arp_table:gmatch("[^\r\n]+") do
 		local ip, hw_type, flags, mac, mask, dev = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
-		if mac and ip and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" then
+		if mac and ip and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" and #mac == 17 then
 			local ml = mac:lower()
 			if not dev_map[ml] then
 				dev_map[ml] = { mac = ml, ip = ip, online = false, ipv6 = "-", all_ipv6 = {} }
@@ -1064,15 +1176,42 @@ function get_connected_devices()
 			if not dev_map[ml].ip or dev_map[ml].ip == "-" or (dev_map[ml].ip:match("^169%.254") and not ip:match("^169%.254")) then
 				dev_map[ml].ip = ip
 			end
-			-- Online only if verified active via WiFi or reachable neigh
-			if (flags == "0x2" or flags == "0x6") and (dev_map[ml].is_wifi or dev_map[ml].online) then
-				dev_map[ml].online = true
+			-- Online determination: active in wifi, active in neigh, or verified arp with bridge fdb presence
+			if (flags == "0x2" or flags == "0x6") then
+				if dev_map[ml].is_wifi or dev_map[ml].online or fdb_ports[ml] then
+					dev_map[ml].online = true
+				end
 			end
 		end
 	end
 
 	-- Format all devices into list
 	for ml, d in pairs(dev_map) do
+		local conn_type = d.conn_type or "unknown"
+		local is_wifi = d.is_wifi or false
+		if wifi_stas[ml] then
+			conn_type = "wifi"
+			is_wifi = true
+			d.interface = wifi_stas[ml].interface or d.interface
+		elseif fdb_ports[ml] then
+			local fp = fdb_ports[ml]
+			if fp == "ra0" or fp == "rax0" or fp:match("^wlan") then
+				conn_type = "wifi"
+				is_wifi = true
+				d.interface = fp
+			elseif fp == "eth1" or fp:match("^eth") or fp:match("^lan") then
+				conn_type = "wired"
+				is_wifi = false
+				d.interface = fp
+			else
+				conn_type = "lan"
+				is_wifi = false
+				d.interface = fp
+			end
+		elseif is_wifi then
+			conn_type = "wifi"
+		end
+
 		local host = aliases[ml] or d.hostname
 		if not host and d.ip and d.ip ~= "-" and validate_ip(d.ip) then
 			host = sys.exec("nslookup %s 127.0.0.1 2>/dev/null | grep 'name =' | head -1 | awk '{print $4}' | sed 's/\\.$//'" % { d.ip }) or ""
@@ -1113,7 +1252,8 @@ function get_connected_devices()
 			vendor = vendor,
 			vendor_is_guess = vendor_is_guess or false,
 			interface = d.interface or "br-lan",
-			is_wifi = d.is_wifi or false,
+			is_wifi = is_wifi,
+			conn_type = conn_type,
 			online = d.online or false,
 			blocked = is_blocked,
 			limit_str = limit_str,

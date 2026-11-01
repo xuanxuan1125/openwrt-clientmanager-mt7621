@@ -1,12 +1,13 @@
-# luci-app-clientmanager (MT7621 & OpenWrt 22.03 Lua LuCI 正式版)
+# luci-app-clientmanager (MT7621 & MT7981B / OpenWrt & ImmortalWrt 双模正式版)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Target: OpenWrt 22.03](https://img.shields.io/badge/OpenWrt-22.03.0--rc5-green.svg)]()
+[![Target: OpenWrt 22.03 / 24.10](https://img.shields.io/badge/OpenWrt-22.03%20%7C%2024.10-green.svg)]()
 [![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
-[![Version: 1.1.0-4](https://img.shields.io/badge/Version-1.1.0--4-brightgreen.svg)]()
+[![Version: 1.1.0-5](https://img.shields.io/badge/Version-1.1.0--5-brightgreen.svg)]()
 [![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
 
-本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 路由器及 **OpenWrt 22.03.0-rc5 (传统 Lua LuCI 架构 + Argon 主题)** 定制优化的客户端管理插件正式版。
+本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 与 **Cudy TR3000 v1 (MediaTek MT7981B, ARM64)** 路由器，深度适配 **OpenWrt 22.03.0-rc5 / ImmortalWrt 24.10** 的客户端管理插件正式版。
+架构为通用 `all` 包，包含原生 Lua 控制器、LuCI 视图、高性能流量统计与访问控制模块。
 
 ---
 
@@ -23,11 +24,14 @@
 
 - **上游溯源**: 基于 [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager) (`62a3e06`) 深度适配与修复
 - **正式版本**: `1.1.0`
-- **软件包修订号**: `4`
-- **完整 IPK 版本**: `1.1.0-4`
-- **适配系统**: ggwzs 定制 OpenWrt 22.03.0-rc5 (Linux Kernel 5.10.127, mipsel_24kc)
-- **LuCI 架构**: 传统 Lua 模板架构 (`.htm` 渲染，非 ucode `.ut`)
-- **硬件加速兼容性**: 首创 MT7621 选择性 Flow Offload 硬件卸载排除机制，实现单设备独立 QoS 限速与非限速终端千兆 PPE ASIC 硬件直转完美共存
+- **软件包修订号**: `5`
+- **完整 IPK 版本**: `1.1.0-5`
+- **适配硬件与系统**:
+  - **平台 1 (旧版)**: JDCloud RE-SP-01B (MediaTek MT7621, OpenWrt 22.03.0-rc5, Linux 5.10, MIPS 小端, mac80211 驱动)
+  - **平台 2 (新版)**: Cudy TR3000 v1 (MediaTek MT7981B Filogic 820, ImmortalWrt 24.10, Linux 6.6, ARM64, mtwifi 闭源驱动)
+- **LuCI 架构**: 兼容传统 Lua LuCI (`.htm` 模板渲染) 与现代 ucode CGI 模式
+- **包架构 (Architecture)**: 纯架构无关通用安装包 (`all`)，零平台限定二进制
+- **硬件加速兼容性**: 首创 MT7621 选择性 Flow Offload 硬件卸载排除机制，实现单设备独立 QoS 限速与非限速终端千兆 PPE ASIC 硬件直转完美共存；在 MT7981B 平台维持 Netfilter 与无线芯片硬件计数器高能效审计
 
 ---
 

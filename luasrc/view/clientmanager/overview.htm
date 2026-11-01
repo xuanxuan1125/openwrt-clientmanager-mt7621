@@ -83,10 +83,14 @@
                         </td>
                         <td class="cbi-section-table-cell device-name">
                             <strong><%=pcdata(device.hostname)%></strong>
-                            <% if device.is_wifi then %>
-                                <span class="label info" title="<%:无线终端 (通过 Wi-Fi 驱动底层硬件计数器测速，免疫硬件卸载影响)%>" style="font-size:10px; margin-left:4px;">Wi-Fi</span>
+                            <% if device.is_wifi or device.conn_type == "wifi" then %>
+                                <span class="label info" title="<%:无线终端 (关联至路由器 Wi-Fi AP)%>" style="font-size:10px; margin-left:4px;">Wi-Fi</span>
+                            <% elseif device.conn_type == "wired" then %>
+                                <span class="label" title="<%:有线终端 (连接至物理以太网网口)%>" style="font-size:10px; margin-left:4px; background:#6c757d; color:#fff;">Wired</span>
+                            <% elseif device.conn_type == "lan" then %>
+                                <span class="label" title="<%:局域网终端 (经交换机/扩展AP接入)%>" style="font-size:10px; margin-left:4px; background:#17a2b8; color:#fff;">LAN</span>
                             <% else %>
-                                <span class="label" title="<%:有线终端 (通过 Netfilter 规则审计，硬件加速流由 PPE 芯片直转)%>" style="font-size:10px; margin-left:4px; background:#6c757d; color:#fff;">Wired</span>
+                                <span class="label" title="<%:连接方式未知 (离线或无物理网口记录)%>" style="font-size:10px; margin-left:4px; background:#adb5bd; color:#fff;">未知</span>
                             <% end %>
                         </td>
                         <td class="cbi-section-table-cell ip-cell"><%=pcdata(device.ip)%></td>

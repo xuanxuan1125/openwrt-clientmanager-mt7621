@@ -18,7 +18,7 @@ DIST_DIR = os.path.join(REPO_ROOT, "dist")
 os.makedirs(DIST_DIR, exist_ok=True)
 
 PKG_NAME = "luci-app-clientmanager"
-PKG_VER = "1.1.0-4"
+PKG_VER = "1.1.0-5"
 PKG_ARCH = "all"
 OUTPUT_IPK = os.path.join(DIST_DIR, f"{PKG_NAME}_{PKG_VER}_{PKG_ARCH}.ipk")
 OUTPUT_SHA256 = f"{OUTPUT_IPK}.sha256"
@@ -77,7 +77,8 @@ with tarfile.open(fileobj=data_buf, mode='w:gz', format=tarfile.GNU_FORMAT) as t
             with open(full, 'rb') as fh:
                 content = fh.read()
             tar_path = f"{rel}/{f}" if rel != '.' else f
-            is_exec = f.endswith('.sh') or '/init.d/' in full or '/libexec/' in full or '/uci-defaults/' in full
+            full_norm = full.replace('\\', '/')
+            is_exec = f.endswith('.sh') or '/init.d/' in full_norm or '/libexec/' in full_norm or '/uci-defaults/' in full_norm
             add_file(tar_path, content, mode=0o755 if is_exec else 0o644)
 
     # Add compiled Chinese translation LMO

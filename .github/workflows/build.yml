@@ -11,201 +11,31 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    
-    name: Build for qualcommax-ipq60xx
-    
+    name: Build Universal IPK (Architecture: all)
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Build IPK package
-        run: |
-          mkdir -p output
-          
-          python3 << 'PYEOF'
-          import os, tarfile, io, gzip, struct, time
-          
-          PKG_NAME = "luci-app-clientmanager"
-          PKG_VER = "1.0.0-1"
-          PKG_ARCH = "aarch64_cortex-a53"
-          
-          # === 1. 构建 data.tar.gz ===
-          data_buf = io.BytesIO()
-          with tarfile.open(fileobj=data_buf, mode='w:gz', format=tarfile.GNU_FORMAT) as tar:
-              base_dirs = set()
-              
-              def add_file(path, content, mode=0o644):
-                  dirpart = os.path.dirname(path)
-                  if dirpart and dirpart not in base_dirs:
-                      for d in _parent_dirs(dirpart):
-                          if d not in base_dirs:
-                              base_dirs.add(d)
-                              info = tarfile.TarInfo(name=d)
-                              info.type = tarfile.DIRTYPE
-                              info.mode = 0o755
-                              info.uid = 0
-                              info.gid = 0
-                              info.mtime = 0
-                              tar.addfile(info)
-                  if isinstance(content, str):
-                      content = content.encode('utf-8')
-                  info = tarfile.TarInfo(name=path)
-                  info.size = len(content)
-                  info.mode = mode
-                  info.uid = 0
-                  info.gid = 0
-                  info.mtime = 0
-                  tar.addfile(info, io.BytesIO(content))
-              
-              def _parent_dirs(path):
-                  parts = path.split('/')
-                  dirs = []
-                  for i in range(1, len(parts)):
-                      dirs.append('/'.join(parts[:i]))
-                  return dirs
-              
-              def add_dir(path):
-                  if path not in base_dirs:
-                      for d in _parent_dirs(path):
-                          if d not in base_dirs:
-                              base_dirs.add(d)
-                              info = tarfile.TarInfo(name=d)
-                              info.type = tarfile.DIRTYPE
-                              info.mode = 0o755
-                              info.uid = 0
-                              info.gid = 0
-                              info.mtime = 0
-                              tar.addfile(info)
-                      base_dirs.add(path)
-                      info = tarfile.TarInfo(name=path)
-                      info.type = tarfile.DIRTYPE
-                      info.mode = 0o755
-                      info.uid = 0
-                      info.gid = 0
-                      info.mtime = 0
-                      tar.addfile(info)
-              
-              # 复制 luasrc 文件
-              luasrc_dir = 'luasrc'
-              if os.path.isdir(luasrc_dir):
-                  for root, dirs, files in os.walk(luasrc_dir):
-                      rel_dir = root[len(luasrc_dir)+1:]
-                      tar_dir = rel_dir
-                      if tar_dir:
-                          add_dir(tar_dir)
-                      for f in files:
-                          src = os.path.join(root, f)
-                          tar_path = os.path.join(rel_dir, f) if rel_dir else f
-                          with open(src, 'rb') as fh:
-                              add_file(tar_path, fh.read())
-              
-              # 复制 root 文件
-              root_dir = 'root'
-              if os.path.isdir(root_dir):
-                  for root, dirs, files in os.walk(root_dir):
-                      rel_dir = root[len(root_dir)+1:]
-                      if rel_dir:
-                          add_dir(rel_dir)
-                      for f in files:
-                          src = os.path.join(root, f)
-                          tar_path = os.path.join(rel_dir, f) if rel_dir else f
-                          is_script = f.endswith('.sh') or '/init.d/' in root or '/libexec/' in root
-                          with open(src, 'rb') as fh:
-                              add_file(tar_path, fh.read(), mode=0o755 if is_script else 0o644)
-              
-              # 复制 htdocs 文件
-              htdocs_dir = 'htdocs'
-              if os.path.isdir(htdocs_dir):
-                  for root, dirs, files in os.walk(htdocs_dir):
-                      rel_dir = root[len(htdocs_dir)+1:]
-                      tar_dir = os.path.join('www', rel_dir) if rel_dir else 'www'
-                      add_dir(tar_dir)
-                      for f in files:
-                          src = os.path.join(root, f)
-                          tar_path = os.path.join('www', rel_dir, f) if rel_dir else os.path.join('www', f)
-                          with open(src, 'rb') as fh:
-                              add_file(tar_path, fh.read())
-          
-          data_tar_gz = data_buf.getvalue()
-          print(f"data.tar.gz size: {len(data_tar_gz)}")
-          
-          # === 2. 构建 control.tar.gz ===
-          control_content = (
-              f"Package: {PKG_NAME}\n"
-              f"Version: {PKG_VER}\n"
-              f"Architecture: {PKG_ARCH}\n"
-              f"Section: luci\n"
-              f"Priority: optional\n"
-              f"Depends: libc, luci-lua-runtime\n"
-              f"Maintainer: OpenWrt Community\n"
-              f"Source: https://github.com/zhete/luci-app-clientmanager\n"
-              f"Description: Client manager for OpenWrt/ImmortalWrt\n"
-          )
-          
-          postinst_content = "#!/bin/sh\nrm -f /tmp/luci-indexcache /tmp/luci-modulecache/* 2>/dev/null\nexit 0\n"
-          
-          ctrl_buf = io.BytesIO()
-          with tarfile.open(fileobj=ctrl_buf, mode='w:gz', format=tarfile.GNU_FORMAT) as tar:
-              info = tarfile.TarInfo(name='./control')
-              info.size = len(control_content.encode('utf-8'))
-              info.mode = 0o644
-              info.uid = 0
-              info.gid = 0
-              info.mtime = 0
-              tar.addfile(info, io.BytesIO(control_content.encode('utf-8')))
-              
-              info = tarfile.TarInfo(name='./postinst')
-              info.size = len(postinst_content.encode('utf-8'))
-              info.mode = 0o755
-              info.uid = 0
-              info.gid = 0
-              info.mtime = 0
-              tar.addfile(info, io.BytesIO(postinst_content.encode('utf-8')))
-          
-          control_tar_gz = ctrl_buf.getvalue()
-          print(f"control.tar.gz size: {len(control_tar_gz)}")
-          
-          # === 3. debian-binary ===
-          debian_binary = b'2.0\n'
-          
-          # === 4. 构建 ar 归档 ===
-          def make_ar_header(name, size):
-              hdr = '{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n'.format(
-                  name + '/', 0, 0, 0, '100644', size)
-              return hdr.encode('ascii')
-          
-          ipk_path = f'output/{PKG_NAME}_{PKG_VER}_{PKG_ARCH}.ipk'
-          with open(ipk_path, 'wb') as f:
-              f.write(b'!<arch>\n')
-              for name, data in [
-                  ('debian-binary', debian_binary),
-                  ('control.tar.gz', control_tar_gz),
-                  ('data.tar.gz', data_tar_gz),
-              ]:
-                  f.write(make_ar_header(name, len(data)))
-                  f.write(data)
-                  if len(data) % 2 != 0:
-                      f.write(b'\n')
-          
-          print(f"Built: {ipk_path}")
-          print(f"Size: {os.path.getsize(ipk_path)} bytes")
-          
-          # === 5. 验证 ===
-          with open(ipk_path, 'rb') as f:
-              magic = f.read(8)
-              print(f"ar magic: {magic}")
-              assert magic == b'!<arch>\n', f"Bad ar magic: {magic}"
-          
-          print("Package built successfully!")
-          PYEOF
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          name: luci-app-clientmanager-qualcommax-ipq60xx
-          path: output/*.ipk
+          python-version: '3.11'
+
+      - name: Build Official OpenWrt IPK
+        run: |
+          python3 scripts/build_ipk.py
+          ls -la dist/
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-clientmanager-all
+          path: |
+            dist/*.ipk
+            dist/*.sha256
           retention-days: 90
 
   release:
@@ -217,12 +47,15 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4.3.0
+        uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          name: luci-app-clientmanager-all
+          path: release_assets
 
-      - name: Create release
-        uses: softprops/action-gh-release@v3
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*.ipk
+          files: |
+            release_assets/*.ipk
+            release_assets/*.sha256
           generate_release_notes: true

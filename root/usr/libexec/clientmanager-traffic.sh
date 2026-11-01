@@ -39,7 +39,22 @@ get_wan_ips() {
 }
 
 get_wifi_ifaces() {
-    local wlans=$(iw dev 2>/dev/null | grep Interface | awk '{print $2}')
+    local wlans=""
+    if which iw >/dev/null 2>&1; then
+        wlans=$(iw dev 2>/dev/null | awk '$1=="Interface"{print $2}')
+    fi
+    if [ -z "$wlans" ]; then
+        for dev in /sys/class/net/br-lan/brif/*; do
+            [ -e "$dev" ] || continue
+            local ifn="${dev##*/}"
+            if [ -d "/sys/class/net/$ifn/wireless" ] || [ -d "/sys/class/net/$ifn/phy80211" ]; then
+                case "$ifn" in
+                    apcli*|mon*) continue ;;
+                    *) wlans="$wlans $ifn" ;;
+                esac
+            fi
+        done
+    fi
     [ -z "$wlans" ] && wlans="wlan0 wlan1"
     echo "$wlans"
 }
@@ -346,14 +361,32 @@ track_online() {
     local active_wifi_tmp=$(mktemp)
     > "$active_wifi_tmp"
     for wlan in $wlan_list; do
-        iw dev $wlan station dump 2>/dev/null | awk '
-            /^Station/ { mac=$2; inact=999999 }
-            /inactive time:/ { inact=$3; if (mac != "" && inact < 60000) print toupper(mac) }
+        if which iwinfo >/dev/null 2>&1; then
+            iwinfo "$wlan" assoclist 2>/dev/null | awk '
+                /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/ {
+                    mac = toupper($1)
+                    inact = 999999
+                    for (i=2; i<=NF; i++) {
+                        if ($(i+1) == "ms") { inact = $i; break }
+                    }
+                    if (inact < 180000) print mac
+                }
+            ' >> "$active_wifi_tmp"
+        fi
+        iw dev "$wlan" station dump 2>/dev/null | awk '
+            /^Station/ { mac=toupper($2); inact=999999 }
+            /inactive time:/ { inact=$3; if (mac != "" && inact < 180000) print mac }
         ' >> "$active_wifi_tmp"
     done
 
     local neigh_online_tmp=$(mktemp)
     ip neigh show dev br-lan 2>/dev/null > "$neigh_online_tmp" || > "$neigh_online_tmp"
+
+    local fdb_online_tmp=$(mktemp)
+    bridge fdb show dev br-lan 2>/dev/null | awk '$3!="self" && !/permanent/ && length($1)==17 { print toupper($1) }' > "$fdb_online_tmp" || > "$fdb_online_tmp"
+    if [ ! -s "$fdb_online_tmp" ]; then
+        bridge fdb show 2>/dev/null | awk '$3!="self" && !/permanent/ && length($1)==17 { print toupper($1) }' > "$fdb_online_tmp" || > "$fdb_online_tmp"
+    fi
 
     local online_db="$ONLINE_FILE"
     [ -f "$online_db" ] || online_db="/dev/null"
@@ -385,12 +418,18 @@ track_online() {
             }
         }
         if (mac != "") {
-            if ($0 ~ /REACHABLE|DELAY/) neigh_active[mac] = 1
+            state = $NF
+            if (state ~ /^(REACHABLE|DELAY|PROBE)$/) neigh_active[mac] = 1
         }
     }
 
-    # 3. online.db
+    # 3. bridge fdb active ports
     ARGIND == 3 {
+        fdb_active[toupper($1)] = 1
+    }
+
+    # 4. online.db
+    ARGIND == 4 {
         if ($0 ~ /^#/) next
         split($0, arr, "|")
         mac = toupper(arr[1])
@@ -401,8 +440,8 @@ track_online() {
         }
     }
 
-    # 4. /proc/net/arp
-    ARGIND == 4 {
+    # 5. /proc/net/arp
+    ARGIND == 5 {
         ip = $1
         flags = $3
         mac = toupper($4)
@@ -419,7 +458,8 @@ track_online() {
             is_online = 1
         } else if (flags == "0x2" || flags == "0x6") {
             if (mac in neigh_active) is_online = 1
-            else if (flags == "0x2") is_online = 1
+            else if (mac in fdb_active) is_online = 1
+            else if ((mac in prev_end) && (cur_ts - prev_end[mac] < 180)) is_online = 1
         }
 
         if (is_online == 1) {
@@ -437,10 +477,10 @@ track_online() {
             }
         }
     }
-    ' "$active_wifi_tmp" "$neigh_online_tmp" "$online_db" /proc/net/arp
+    ' "$active_wifi_tmp" "$neigh_online_tmp" "$fdb_online_tmp" "$online_db" /proc/net/arp
 
     cat "$temp_online" > "$ONLINE_FILE"
-    rm -f "$active_wifi_tmp" "$neigh_online_tmp" "$temp_online"
+    rm -f "$active_wifi_tmp" "$neigh_online_tmp" "$fdb_online_tmp" "$temp_online"
 }
 
 get_realtime_speed() {

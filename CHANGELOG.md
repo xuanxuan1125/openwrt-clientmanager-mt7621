@@ -1,6 +1,42 @@
 # Changelog
 
-All notable changes to `luci-app-clientmanager` for the MT7621 / OpenWrt 22.03 Lua LuCI environment will be documented in this file.
+All notable changes to `luci-app-clientmanager` for the MT7621 & MT7981B / OpenWrt & ImmortalWrt environments will be documented in this file.
+
+## [1.1.0-5] - 2026-11-01 (MT7981B / Cudy TR3000 Compatibility, mtwifi Support & Online/Conn-Type Fixes)
+
+### Added
+- **MediaTek MT7981B & Cudy TR3000 v1 Full Compatibility**:
+  - Added native support for ImmortalWrt 24.10 running Linux 6.6 on ARM64 (`aarch64`).
+  - Implemented dual-driver wireless discovery: dynamically scans `/sys/class/net/br-lan/brif/*` for `/wireless` or `/phy80211` attributes to detect MediaTek proprietary `mtwifi` AP interfaces (`ra0`, `rax0`) alongside standard `mac80211` interfaces (`wlan0`, `wlan1`).
+  - Added universal station extraction via `/usr/bin/iwinfo <wlan> assoclist` with fallback to `iw dev <wlan> station dump`.
+- **Bridge Forwarding Database (FDB) Port Inspection & Four-State Connection Classification**:
+  - Integrated `bridge fdb show` to accurately determine client ingress ports across bridge members.
+  - Upgraded frontend and backend to a four-state connection model:
+    - `Wi-Fi` (blue badge): Active clients associated with local wireless APs (`ra0`, `rax0`, `wlan*`).
+    - `Wired` (dark gray badge): Active clients connected via physical switch/Ethernet ports (`eth1`, `lan*`).
+    - `LAN` (cyan badge): Clients connected via downstream unmanaged switches or secondary bridges.
+    - `未知 / Unknown` (light gray badge): Inactive or historical clients lacking active bridge forwarding entries (prevents false "Wired" classification).
+- **CI / GitHub Actions Universal Architecture Hardening**:
+  - Fixed `.github/workflows/build.yml` to eliminate legacy hardcoded `aarch64_cortex-a53` architecture and outdated `1.0.0-1` version.
+  - Configured CI to directly execute canonical `scripts/build_ipk.py`, ensuring universal `all` architecture packages with SHA256 verification on tag releases.
+
+### Fixed
+- **Linux 6.6 Neighbor Table Trailing Parsing Truncation**:
+  - Fixed regular expression in `clientmanager.lua` and awk in `clientmanager-traffic.sh` where trailing tracking statistics (e.g. `ref 1 used 0/0/0 probes 1 REACHABLE`) in iproute2 caused the state to be mistakenly captured as `"ref"`, resulting in all active devices being misidentified as offline.
+  - Regex now targets the final uppercase state token (`REACHABLE`, `DELAY`, `PROBE`).
+- **Circular Dependency in ARP Online State Determination**:
+  - Removed circular condition where ARP `0x2`/`0x6` required `is_wifi` or `online` to already be true.
+  - Online status is now determined via multi-signal consensus: active wireless station ($< 180\,\text{s}$), active neighbor state, or valid ARP resolution correlated with bridge FDB presence.
+- **Eliminated False "All Wired" Fallback in Overview Template**:
+  - Replaced binary `if is_wifi` template logic in `overview.htm` with explicit four-state badge rendering, preventing wireless clients from being mislabeled as Wired when Wi-Fi station queries return empty.
+
+### Retained & Verified
+- **Full Backward Compatibility with JDCloud RE-SP-01B (MT7621 / OpenWrt 22.03)**:
+  - Preserved standard `mac80211` / `iw dev` query paths.
+  - Preserved Linux 5.10 neighbor table parsing.
+  - Preserved selective PPE flow offload bypass and tc HTB QoS rate limiting.
+  - Preserved zero-fork in-memory awk traffic collection (execution time $\le 0.20\,\text{s}$).
+  - Preserved 64-bit safe realtime bandwidth calculation, multi-column click-to-sort, and heuristic brand inference.
 
 ## [1.1.0-4] - 2026-10-20 (Realtime Speed Fixes, Column Sorting, Vendor Detection & LF Hardening)
 
