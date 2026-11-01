@@ -11,7 +11,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    name: Build Universal IPK (Architecture: all)
+    name: "Build Universal IPK (Architecture: all)"
 
     steps:
       - name: Checkout repository
@@ -56,6 +56,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release_assets/*.ipk
-            release_assets/*.sha256
+            release_assets/**/*.ipk
+            release_assets/**/*.sha256
           generate_release_notes: true
