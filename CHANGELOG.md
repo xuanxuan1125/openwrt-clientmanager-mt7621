@@ -2,6 +2,12 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 & MT7981B / OpenWrt & ImmortalWrt environments will be documented in this file.
 
+## [1.1.0-6] - 2026-12-25 (SoftBank Air6 wired traffic accounting)
+
+- Use the physical LAN port counters on the Air6 when the bridge learns a single client MAC on that port. Both cumulative traffic and live rates include hardware-forwarded bytes.
+- Preserve prior totals when switching counter sources. Store the counter identity and baseline with the totals so a port change or service restart does not replay previous traffic.
+- Package the IPK as an APK for the Air6 SNAPSHOT firmware. See the [Air6 handoff](docs/AIR6_HANDOFF.md) for the tested package, measured upload and download, limitations, and rollback procedure.
+
 ## [1.1.0-5] - 2026-11-01 (MT7981B / Cudy TR3000 Compatibility, mtwifi Support & Online/Conn-Type Fixes)
 
 ### Added

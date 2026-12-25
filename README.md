@@ -1,13 +1,15 @@
-# luci-app-clientmanager (MT7621 & MT7981B / OpenWrt & ImmortalWrt 双模正式版)
+# luci-app-clientmanager（MT7621、MT7981B 与 SoftBank Air6）
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Target: OpenWrt 22.03 / 24.10](https://img.shields.io/badge/OpenWrt-22.03%20%7C%2024.10-green.svg)]()
 [![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
-[![Version: 1.1.0-5](https://img.shields.io/badge/Version-1.1.0--5-brightgreen.svg)]()
+[![Version: 1.1.0-6](https://img.shields.io/badge/Version-1.1.0--6-brightgreen.svg)](docs/AIR6_HANDOFF.md)
 [![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
 
 本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 与 **Cudy TR3000 v1 (MediaTek MT7981B, ARM64)** 路由器，深度适配 **OpenWrt 22.03.0-rc5 / ImmortalWrt 24.10** 的客户端管理插件正式版。
 架构为通用 `all` 包，包含原生 Lua 控制器、LuCI 视图、高性能流量统计与访问控制模块。
+
+**SoftBank Air6（OpenWrt SNAPSHOT / APK）** 已验证单客户端有线端口的硬件加速流量统计。[下载实测 APK](dist/luci-app-clientmanager-1.1.0-r6.apk) · [交接文档、升级步骤与实测记录](docs/AIR6_HANDOFF.md)
 
 ---
 
@@ -24,8 +26,8 @@
 
 - **上游溯源**: 基于 [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager) (`62a3e06`) 深度适配与修复
 - **正式版本**: `1.1.0`
-- **软件包修订号**: `5`
-- **完整 IPK 版本**: `1.1.0-5`
+- **软件包修订号**: `6`
+- **完整 IPK 版本**: `1.1.0-6`
 - **适配硬件与系统**:
   - **平台 1 (旧版)**: JDCloud RE-SP-01B (MediaTek MT7621, OpenWrt 22.03.0-rc5, Linux 5.10, MIPS 小端, mac80211 驱动)
   - **平台 2 (新版)**: Cudy TR3000 v1 (MediaTek MT7981B Filogic 820, ImmortalWrt 24.10, Linux 6.6, ARM64, mtwifi 闭源驱动)
@@ -135,14 +137,16 @@ python scripts/build_ipk.py
 
 ## 五、安装与部署
 
+Air6 使用 APK，见[升级与复验](docs/AIR6_HANDOFF.md#升级与复验)。以下 IPK 命令适用于使用 opkg 的设备。
+
 ### 1. 使用预构建 IPK 安装或升级
 
 将 `dist/` 中的 IPK 上传至路由器并安装：
 
 ```bash
-scp dist/luci-app-clientmanager_1.1.0-5_all.ipk root@192.168.6.1:/tmp/
+scp dist/luci-app-clientmanager_1.1.0-6_all.ipk root@192.168.6.1:/tmp/
 ssh root@192.168.6.1
-opkg install /tmp/luci-app-clientmanager_1.1.0-5_all.ipk
+opkg install /tmp/luci-app-clientmanager_1.1.0-6_all.ipk
 ```
 
 安装完成后，在浏览器访问路由器管理页面的 **「服务」->「客户端管理」** 即可。
@@ -151,7 +155,7 @@ opkg install /tmp/luci-app-clientmanager_1.1.0-5_all.ipk
 
 ```bash
 # 升级安装
-opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-5_all.ipk
+opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-6_all.ipk
 
 # 清理 LuCI 缓存并重启服务
 rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
@@ -164,6 +168,8 @@ rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
 
 | 文件名 | SHA256 校验和 | 大小 |
 | :--- | :--- | :--- |
+| `luci-app-clientmanager-1.1.0-r6.apk` | `06729c37f8ce0754132272d0a3fb6e7eb72553dc536b7a59525015262a455b8c` | 41,186 Bytes |
+| `luci-app-clientmanager_1.1.0-6_all.ipk` | `9cad8ca970449ed599afffb57093169f2e73372871b3d88db5f9a01e1efbe89e` | 40,257 Bytes |
 | `luci-app-clientmanager_1.1.0-5_all.ipk` | `af351d8f7379f73439dad3978e077e92b269539d7d429fcee5eeb19d24cbb950` | 39,430 Bytes |
 | `luci-app-clientmanager_1.1.0-5_all.ipk.sha256` | `ec87c2923ce2b088be25b9ca5689ff793ed952aba38d73154fecc41d4f6be286` | 105 Bytes |
 | `luci-app-clientmanager_1.1.0-4_all.ipk` | `2e4dd10040c9603878d3da50c71a47254f9d089047faf88d65681a0baa2f5288` | 37,126 Bytes |

@@ -17,5 +17,6 @@ luci-clientmanager text eol=lf
 
 # Binary files
 *.ipk binary
+*.apk binary
 *.lmo binary
 *.tar.gz binary

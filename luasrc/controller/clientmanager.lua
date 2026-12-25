@@ -750,12 +750,13 @@ function api_realtime_speed()
 	local pf = io.open(prev_file, "r")
 	if pf then
 		for line in pf:lines() do
-			local mac, dl, ul, ts = line:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)")
+			local mac, dl, ul, ts, source = line:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)|(.+)$")
 			if mac then
 				prev_data[mac:lower()] = {
 					dl = tonumber(dl) or 0,
 					ul = tonumber(ul) or 0,
-					ts = tonumber(ts) or 0
+					ts = tonumber(ts) or 0,
+					source = source
 				}
 			end
 		end
@@ -809,6 +810,16 @@ function api_realtime_speed()
 		p_ipt:close()
 	end
 
+	local port_bytes = {}
+	local ports = io.popen("/usr/libexec/clientmanager-air6-ports.sh")
+	if ports then
+		for line in ports:lines() do
+			local mac, ul, dl, source = line:match("^([%x:]+)|(%d+)|(%d+)|(.+)$")
+			if mac then port_bytes[mac:lower()] = { dl = tonumber(dl), ul = tonumber(ul), source = source } end
+		end
+		ports:close()
+	end
+
 	-- Read cumulative database
 	local cumulative_db = {}
 	local tf = io.open("/etc/clientmanager/traffic.db", "r")
@@ -828,107 +839,111 @@ function api_realtime_speed()
 	end
 
 	local devices = {}
-	local seen_macs = {}
 	local cur_samples = {}
-
+	local peers = {}
 	local af = io.open("/proc/net/arp", "r")
 	if af then
 		for line in af:lines() do
 			local ip, hw, flags, mac, mask, dev = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
-			if mac and ip and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" then
+			if mac and lan_devs[dev] and not wan_ips[ip] and mac ~= "00:00:00:00:00:00" then
 				local ml = mac:lower()
-				local dinfo = dhcp_info[ml] or {}
-				local host = dinfo.hostname or "Unknown"
-				local pref_ip = dinfo.ip or ip
-				if pref_ip:match("^169%.254") and not ip:match("^169%.254") then
-					pref_ip = ip
-				end
-
-				if not seen_macs[ml] then
-					seen_macs[ml] = true
-
-					-- Clean separation: Wi-Fi uses hardware driver counters; Wired uses Netfilter
-					local cur_dl = 0
-					local cur_ul = 0
-					local is_wifi = false
-					local conn_type = "unknown"
-					local stat_source = "netfilter"
-					if wifi_stats[ml] then
-						cur_dl = wifi_stats[ml].tx or 0
-						cur_ul = wifi_stats[ml].rx or 0
-						is_wifi = true
-						conn_type = "wifi"
-						stat_source = (cur_dl > 0 or cur_ul > 0) and "wifi_hw" or "netfilter"
-					end
-					if cur_dl == 0 and cur_ul == 0 and ipt_bytes[ml] then
-						cur_dl = ipt_bytes[ml].dl or 0
-						cur_ul = ipt_bytes[ml].ul or 0
-					end
-					if not is_wifi then
-						local fp = fdb_ports[ml]
-						if fp == "ra0" or fp == "rax0" or (fp and fp:match("^wlan")) then
-							is_wifi = true
-							conn_type = "wifi"
-						elseif fp == "eth1" or (fp and (fp:match("^eth") or fp:match("^lan"))) then
-							conn_type = "wired"
-						elseif fp then
-							conn_type = "lan"
-						end
-					end
-
-					-- Real-time speed calculation with reconnection/wrap protection
-					local dl_speed = 0
-					local ul_speed = 0
-					local pentry = prev_data[ml]
-					local sample_ts = cur_ts
-					if pentry and pentry.ts > 0 then
-						local dt = cur_ts - pentry.ts
-						if dt > 0.05 and dt < 60 then
-							if cur_dl >= pentry.dl then
-								dl_speed = math.floor((cur_dl - pentry.dl) / dt)
-							else
-								dl_speed = 0
-							end
-						if cur_ul >= pentry.ul then
-								ul_speed = math.floor((cur_ul - pentry.ul) / dt)
-							else
-								ul_speed = 0
-							end
-						elseif dt <= 0.05 then
-							-- Preserve previous baseline on too-frequent/concurrent queries
-							cur_dl = pentry.dl
-							cur_ul = pentry.ul
-							sample_ts = pentry.ts
-						end
-					end
-
-					cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = sample_ts, source = stat_source }
-
-					-- Cumulative traffic totals (monotonic from database)
-					local c_entry = cumulative_db[ml] or { download = 0, upload = 0 }
-					local tot_dl = c_entry.download
-					local tot_ul = c_entry.upload
-
-					table.insert(devices, {
-						mac = ml,
-						ip = pref_ip,
-						hostname = host,
-						download_speed = dl_speed,
-						upload_speed = ul_speed,
-						total_download = tot_dl,
-						total_upload = tot_ul,
-						is_wifi = is_wifi,
-						conn_type = conn_type,
-						stat_source = stat_source
-					})
-				end
+				if not peers[ml] or peers[ml]:match("^169%.254") then peers[ml] = ip end
 			end
 		end
 		af:close()
 	end
+	for ml in pairs(port_bytes) do
+		peers[ml] = peers[ml] or "-"
+	end
+	for ml, ip in pairs(peers) do
+		local dinfo = dhcp_info[ml] or {}
+		local host = dinfo.hostname or "Unknown"
+		local pref_ip = dinfo.ip or ip
+		if pref_ip:match("^169%.254") and ip ~= "-" and not ip:match("^169%.254") then pref_ip = ip end
+		-- Pick one byte counter for each client.
+		local cur_dl = 0
+		local cur_ul = 0
+		local is_wifi = false
+		local conn_type = "unknown"
+		local stat_source = "netfilter"
+		if wifi_stats[ml] then
+			cur_dl = wifi_stats[ml].tx or 0
+			cur_ul = wifi_stats[ml].rx or 0
+			is_wifi = true
+			conn_type = "wifi"
+			stat_source = (cur_dl > 0 or cur_ul > 0) and "wifi_hw" or "netfilter"
+		end
+		if cur_dl == 0 and cur_ul == 0 and ipt_bytes[ml] then
+			cur_dl = ipt_bytes[ml].dl or 0
+			cur_ul = ipt_bytes[ml].ul or 0
+		end
+		if not is_wifi then
+			local fp = fdb_ports[ml]
+			if fp == "ra0" or fp == "rax0" or (fp and fp:match("^wlan")) then
+				is_wifi = true
+				conn_type = "wifi"
+			elseif fp == "eth1" or (fp and (fp:match("^eth") or fp:match("^lan"))) then
+				conn_type = "wired"
+			elseif fp then
+				conn_type = "lan"
+			end
+		end
+
+		local port = port_bytes[ml]
+		if port then
+			cur_dl, cur_ul, stat_source = port.dl, port.ul, port.source
+			conn_type, is_wifi = "wired", false
+		end
+
+		-- Real-time speed calculation with reconnection/wrap protection
+		local dl_speed = 0
+		local ul_speed = 0
+		local pentry = prev_data[ml]
+		local sample_ts = cur_ts
+		if pentry and pentry.source == stat_source and pentry.ts > 0 then
+			local dt = cur_ts - pentry.ts
+			if dt > 0.05 and dt < 60 then
+				if cur_dl >= pentry.dl then
+					dl_speed = math.floor((cur_dl - pentry.dl) / dt)
+				else
+					dl_speed = 0
+				end
+			if cur_ul >= pentry.ul then
+					ul_speed = math.floor((cur_ul - pentry.ul) / dt)
+				else
+					ul_speed = 0
+				end
+			elseif dt <= 0.05 then
+				-- Preserve previous baseline on too-frequent/concurrent queries
+				cur_dl = pentry.dl
+				cur_ul = pentry.ul
+				sample_ts = pentry.ts
+			end
+		end
+
+		cur_samples[ml] = { dl = cur_dl, ul = cur_ul, ts = sample_ts, source = stat_source }
+
+		-- Cumulative traffic totals (monotonic from database)
+		local c_entry = cumulative_db[ml] or { download = 0, upload = 0 }
+		local tot_dl = c_entry.download
+		local tot_ul = c_entry.upload
+
+		table.insert(devices, {
+			mac = ml,
+			ip = pref_ip,
+			hostname = host,
+			download_speed = dl_speed,
+			upload_speed = ul_speed,
+			total_download = tot_dl,
+			total_upload = tot_ul,
+			is_wifi = is_wifi,
+			conn_type = conn_type,
+			stat_source = stat_source:match("^[^@]+")
+		})
+	end
 
 	-- Save samples to RAM file safely and atomically
-	local tmp_file = prev_file .. ".tmp"
+	local tmp_file = prev_file .. "." .. nixio.getpid() .. ".tmp"
 	local cur_f = io.open(tmp_file, "w")
 	if cur_f then
 		for ml, s in pairs(cur_samples) do

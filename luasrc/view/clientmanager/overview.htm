@@ -188,7 +188,11 @@
             <strong><%:统计与安全说明%>:</strong>
             <ul style="margin:5px 0 0 18px; padding:0;">
                 <li><%:无线设备 (Wi-Fi)：速率与流量采自 Wi-Fi 芯片驱动底层硬件计数器，完全免疫 MT7621 软硬件流卸载 (Flow Offload) 绕过影响。%></li>
+                <% if (require("nixio.fs").readfile("/tmp/sysinfo/board_name") or ""):match("^mediatek,evb6990_cpe_mt7990_emmc%s*$") then %>
+                <li>Air6 有线统计按网口收发字节计算，包含硬件加速、局域网和协议开销。同一网口发现多个 MAC 时，各设备使用转发规则计数，硬件加速流量可能漏计。</li>
+                <% else %>
                 <li><%:有线设备 (Wired)：系统开启 MT7621 PPE 硬件转发加速时，已卸载的高速数据流直接由交换芯片转发；Netfilter 审计链仅记录未卸载及首包流量。%></li>
+                <% end %>
                 <li><%:QoS 限速机制 (v1.1.0)：基于 MT7621 选择性流卸载排除与 tc HTB 队列整形。仅将限速客户端剥离出硬件卸载进入精准限速，未限速设备全速保持 PPE 芯片千兆直转。%></li>
             </ul>
         </div>

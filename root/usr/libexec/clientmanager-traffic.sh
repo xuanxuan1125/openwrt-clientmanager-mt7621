@@ -8,24 +8,24 @@ TRAFFIC_FILE="$DATA_DIR/traffic.db"
 ONLINE_FILE="$DATA_DIR/online.db"
 SPEED_FILE="$DATA_DIR/speed.db"
 PREV_COUNTERS="$DATA_DIR/.prev_counters"
-PREV_FILE="/tmp/.clientmanager_speed_prev"
+PREV_FILE="/tmp/.clientmanager_cli_speed_prev"
 ACTION="${1:-collect}"
 
 mkdir -p "$DATA_DIR"
 
-# Prevent overlapping collect processes
-if [ "$ACTION" = "collect" ]; then
+# Serialize changes to totals and their baselines.
+case "$ACTION" in
+collect|reset|cleanup)
     LOCK_FILE="/var/run/clientmanager_collect.lock"
     exec 200>"$LOCK_FILE"
-    if ! flock -n 200; then
-        exit 0
-    fi
-fi
+    flock 200 || exit 1
+    ;;
+esac
 
 init_db() {
     if [ ! -f "$TRAFFIC_FILE" ]; then
         echo "# Client Manager Traffic Database" > "$TRAFFIC_FILE"
-        echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC" >> "$TRAFFIC_FILE"
+        echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC|RAW_DL|RAW_UL|COUNTER_ID" >> "$TRAFFIC_FILE"
     fi
 }
 
@@ -72,6 +72,17 @@ ensure_accounting_rules() {
     fi
 }
 
+read_link_counters() {
+    for wlan in $1; do
+        iw dev $wlan station dump 2>/dev/null | awk '
+            /^Station/ { mac=$2; rx=0; tx=0 }
+            /rx bytes:/ { rx=$3 }
+            /tx bytes:/ { tx=$3; if (mac != "") print toupper(mac) "|" rx "|" tx }
+        '
+    done
+    /usr/libexec/clientmanager-air6-ports.sh
+}
+
 collect_traffic() {
     init_db
     ensure_accounting_rules
@@ -81,14 +92,7 @@ collect_traffic() {
     local current_time=$(date '+%Y-%m-%d %H:%M:%S')
 
     local wifi_tmp=$(mktemp)
-    > "$wifi_tmp"
-    for wlan in $wlan_list; do
-        iw dev $wlan station dump 2>/dev/null | awk '
-            /^Station/ { mac=$2; rx=0; tx=0 }
-            /rx bytes:/ { rx=$3 }
-            /tx bytes:/ { tx=$3; if (mac != "") print toupper(mac) "|" rx "|" tx }
-        ' >> "$wifi_tmp"
-    done
+    read_link_counters "$wlan_list" > "$wifi_tmp"
 
     local iptables_tmp=$(mktemp)
     local ip6tables_tmp=$(mktemp)
@@ -112,12 +116,12 @@ collect_traffic() {
     local traffic_db="$TRAFFIC_FILE"
     [ -f "$traffic_db" ] || traffic_db="/dev/null"
 
-    local temp_traffic=$(mktemp)
+    local temp_traffic=$(mktemp "$DATA_DIR/.traffic.XXXXXX") || return 1
     local temp_prev=$(mktemp)
     local missing_rules=$(mktemp)
     > "$missing_rules"
     echo "# Client Manager Traffic Database" > "$temp_traffic"
-    echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC" >> "$temp_traffic"
+    echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC|RAW_DL|RAW_UL|COUNTER_ID" >> "$temp_traffic"
     > "$temp_prev"
 
     awk -v cur_time="$current_time" \
@@ -138,6 +142,7 @@ collect_traffic() {
         mac = toupper($2)
         h = $4
         if (h == "" || h == "*") h = "Unknown"
+        dhcp_ip[mac] = $3
         dhcp_host[mac] = h
     }
 
@@ -160,14 +165,14 @@ collect_traffic() {
         if (!(mac in ip6_first_any)) ip6_first_any[mac] = ip6
     }
 
-    # 3. Wi-Fi stations
+    # 3. Link counters
     ARGIND == 3 {
         split($0, arr, "|")
         mac = toupper(arr[1])
         if (mac != "") {
-            wf_rx[mac] = arr[2] + 0
-            wf_tx[mac] = arr[3] + 0
-            is_wifi[mac] = 1
+            link_rx[mac] = arr[2] + 0
+            link_tx[mac] = arr[3] + 0
+            link_source[mac] = (arr[4] == "" ? "wifi_hw" : arr[4])
         }
     }
 
@@ -232,6 +237,17 @@ collect_traffic() {
         split($0, arr, "|")
         mac = toupper(arr[1])
         if (mac != "") {
+            old_row[mac] = $0
+            # Totals and the baseline that produced them share one atomic snapshot.
+            if (length(arr[12])) {
+                delete has_prev[mac]
+                if (arr[10] ~ /^[0-9]+$/ && arr[11] ~ /^[0-9]+$/) {
+                    has_prev[mac] = 1
+                    prev_dl[mac] = arr[10] + 0
+                    prev_ul[mac] = arr[11] + 0
+                    prev_src[mac] = arr[12]
+                }
+            }
             old_download[mac] = arr[4] + 0
             old_upload[mac] = arr[5] + 0
             old_first_seen[mac] = arr[7]
@@ -263,6 +279,13 @@ collect_traffic() {
     }
 
     END {
+        # The hardware can keep forwarding after an IPv4 neighbor entry expires.
+        for (mac in link_source) {
+            if (link_source[mac] ~ /^air6_port:/ && !(mac in lan_dev_ip)) {
+                lan_dev_ip[mac] = (mac in dhcp_ip) ? dhcp_ip[mac] : "-"
+                lan_dev_list[++dev_count] = mac
+            }
+        }
         for (i = 1; i <= dev_count; i++) {
             mac = lan_dev_list[i]
             ip = lan_dev_ip[mac]
@@ -298,10 +321,10 @@ collect_traffic() {
             cur_dl = 0
             cur_ul = 0
             stat_src = "netfilter"
-            if (mac in is_wifi) {
-                cur_ul = wf_rx[mac]
-                cur_dl = wf_tx[mac]
-                stat_src = "wifi_hw"
+            if (mac in link_source) {
+                cur_ul = link_rx[mac]
+                cur_dl = link_tx[mac]
+                stat_src = link_source[mac]
             } else {
                 dl_v4 = (mac in v4_dl) ? v4_dl[mac] : 0
                 ul_v4 = (mac in v4_ul) ? v4_ul[mac] : 0
@@ -316,11 +339,11 @@ collect_traffic() {
             delta_ul = 0
             if ((mac in has_prev) && prev_src[mac] == stat_src) {
                 if (cur_dl >= prev_dl[mac]) delta_dl = cur_dl - prev_dl[mac]
-                else delta_dl = cur_dl
+                else if (stat_src !~ /^air6_port:/) delta_dl = cur_dl
 
                 if (cur_ul >= prev_ul[mac]) delta_ul = cur_ul - prev_ul[mac]
-                else delta_ul = cur_ul
-            } else {
+                else if (stat_src !~ /^air6_port:/) delta_ul = cur_ul
+            } else if (!(mac in has_old) && stat_src !~ /^air6_port:/) {
                 delta_dl = cur_dl
                 delta_ul = cur_ul
             }
@@ -337,17 +360,28 @@ collect_traffic() {
                 total_ul = delta_ul
             }
 
-            print mac "|" ip "|" hostname "|" total_dl "|" total_ul "|" cur_time "|" first_seen "|" ipv6 "|" stat_src >> out_traffic
+            label = stat_src
+            sub(/@.*/, "", label)
+            print mac "|" ip "|" hostname "|" total_dl "|" total_ul "|" cur_time "|" first_seen "|" ipv6 "|" label "|" cur_dl "|" cur_ul "|" stat_src >> out_traffic
             print mac "|" cur_dl "|" cur_ul "|" stat_src >> out_prev
         }
+        for (mac in old_row) {
+            if (mac in lan_dev_ip) continue
+            split(old_row[mac], arr, "|")
+            # The port may change owners while this device is absent.
+            print arr[1] "|" arr[2] "|" arr[3] "|" arr[4] "|" arr[5] "|" arr[6] "|" arr[7] "|" arr[8] "|" arr[9] "|-|-|absent" >> out_traffic
+        }
     }
-    ' "$dhcp_leases" "$neigh6_tmp" "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$prev_counters" "$traffic_db" /proc/net/arp
+    ' "$dhcp_leases" "$neigh6_tmp" "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$prev_counters" "$traffic_db" /proc/net/arp || {
+        rm -f "$temp_traffic" "$temp_prev" "$missing_rules" "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$neigh6_tmp"
+        return 1
+    }
 
     # Apply missing accounting rules safely if any
     [ -s "$missing_rules" ] && sh "$missing_rules" 2>/dev/null || true
 
     # Atomically replace DB files
-    cat "$temp_traffic" > "$TRAFFIC_FILE"
+    mv -f "$temp_traffic" "$TRAFFIC_FILE" || return 1
     cat "$temp_prev" > "$PREV_COUNTERS"
 
     rm -f "$wifi_tmp" "$iptables_tmp" "$ip6tables_tmp" "$neigh6_tmp" "$temp_traffic" "$temp_prev" "$missing_rules"
@@ -491,14 +525,7 @@ get_realtime_speed() {
     local wlan_list=$(get_wifi_ifaces)
 
     local wifi_tmp=$(mktemp)
-    > "$wifi_tmp"
-    for wlan in $wlan_list; do
-        iw dev $wlan station dump 2>/dev/null | awk '
-            /^Station/ { mac=$2; rx=0; tx=0 }
-            /rx bytes:/ { rx=$3 }
-            /tx bytes:/ { tx=$3; if (mac != "") print toupper(mac) "|" rx "|" tx }
-        ' >> "$wifi_tmp"
-    done
+    read_link_counters "$wlan_list" > "$wifi_tmp"
 
     local iptables_tmp=$(mktemp)
     local ip6tables_tmp=$(mktemp)
@@ -535,17 +562,18 @@ get_realtime_speed() {
         mac = toupper($2)
         h = $4
         if (h == "" || h == "*") h = "Unknown"
+        dhcp_ip[mac] = $3
         dhcp_host[mac] = h
     }
 
-    # 2. Wi-Fi stations
+    # 2. Link counters
     ARGIND == 2 {
         split($0, arr, "|")
         mac = toupper(arr[1])
         if (mac != "") {
-            wf_rx[mac] = arr[2] + 0
-            wf_tx[mac] = arr[3] + 0
-            is_wifi[mac] = 1
+            link_rx[mac] = arr[2] + 0
+            link_tx[mac] = arr[3] + 0
+            link_source[mac] = (arr[4] == "" ? "wifi_hw" : arr[4])
         }
     }
 
@@ -633,6 +661,13 @@ get_realtime_speed() {
     }
 
     END {
+        # The hardware can keep forwarding after an IPv4 neighbor entry expires.
+        for (mac in link_source) {
+            if (link_source[mac] ~ /^air6_port:/ && !(mac in lan_dev_ip)) {
+                lan_dev_ip[mac] = (mac in dhcp_ip) ? dhcp_ip[mac] : "-"
+                lan_dev_list[++dev_count] = mac
+            }
+        }
         for (i = 1; i <= dev_count; i++) {
             mac = lan_dev_list[i]
             ip = lan_dev_ip[mac]
@@ -641,10 +676,10 @@ get_realtime_speed() {
             live_dl = 0
             live_ul = 0
             stat_src = "netfilter"
-            if (mac in is_wifi) {
-                live_ul = wf_rx[mac]
-                live_dl = wf_tx[mac]
-                stat_src = "wifi_hw"
+            if (mac in link_source) {
+                live_ul = link_rx[mac]
+                live_dl = link_tx[mac]
+                stat_src = link_source[mac]
             } else {
                 dl_v4 = (mac in v4_dl) ? v4_dl[mac] : 0
                 ul_v4 = (mac in v4_ul) ? v4_ul[mac] : 0
@@ -667,6 +702,7 @@ get_realtime_speed() {
                 }
             }
 
+            sub(/@.*/, "", stat_src)
             t_dl = (mac in tot_dl) ? tot_dl[mac] : 0
             t_ul = (mac in tot_ul) ? tot_ul[mac] : 0
 
@@ -737,7 +773,7 @@ get_stats() {
 reset_stats() {
     rm -f "$TRAFFIC_FILE"
     rm -f "$SPEED_FILE"
-    rm -f "$PREV_FILE"
+    rm -f "$PREV_FILE" /tmp/.clientmanager_speed_prev
     rm -f "$PREV_COUNTERS"
     init_db
     iptables -F CLIENTMGR_ACCT 2>/dev/null
@@ -755,20 +791,11 @@ cleanup_old_data() {
     init_db
 
     local retention_days="${2:-30}"
-    local cutoff_time=$(date -d "-${retention_days} days" '+%s' 2>/dev/null)
-
-    if [ -z "$cutoff_time" ]; then
-        cutoff_time=$(date -v-${retention_days}d '+%s' 2>/dev/null)
-    fi
-
-    if [ -z "$cutoff_time" ]; then
-        echo "Warning: Cannot calculate cutoff date, skipping cleanup"
-        return 1
-    fi
-
-    local temp_file=$(mktemp)
+    case "$retention_days" in ""|*[!0-9]*) return 1 ;; esac
+    local cutoff_time=$(( $(date +%s) - retention_days * 86400 ))
+    local temp_file=$(mktemp "$DATA_DIR/.traffic.XXXXXX") || return 1
     echo "# Client Manager Traffic Database" > "$temp_file"
-    echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC" >> "$temp_file"
+    echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC|RAW_DL|RAW_UL|COUNTER_ID" >> "$temp_file"
 
     local active_macs=""
 
@@ -785,8 +812,7 @@ cleanup_old_data() {
         active_macs="$active_macs $mac"
     done < "$TRAFFIC_FILE"
 
-    cat "$temp_file" > "$TRAFFIC_FILE"
-    rm -f "$temp_file"
+    mv -f "$temp_file" "$TRAFFIC_FILE" || return 1
 
     # Prune stale accounting rules that are no longer in traffic db
     iptables -L CLIENTMGR_ACCT -v -n --line-numbers 2>/dev/null | grep -E 'CM_DL_|CM_UL_' | tac | while read -r line; do
@@ -803,7 +829,7 @@ cleanup_old_data() {
 
 case "$ACTION" in
     collect)
-        collect_traffic
+        collect_traffic || exit 1
         track_online
         ;;
     stats)
