@@ -198,6 +198,19 @@ function api_devices()
 	})
 end
 
+-- Match the authenticated request to the LAN neighbor, including IPv6 peers.
+local function is_management_client(mac)
+	local peer = require("luci.http").getenv("REMOTE_ADDR")
+	if not peer then return false end
+	peer = peer:lower():gsub("^::ffff:", "")
+	local neighbors = require("luci.sys").exec("ip neigh show dev br-lan 2>/dev/null") or ""
+	for line in neighbors:gmatch("[^\r\n]+") do
+		local ip, addr = line:match("^(%S+)%s+.*lladdr%s+([%x:]+)")
+		if ip and ip:lower() == peer and addr:lower() == mac:lower() then return true end
+	end
+	return false
+end
+
 function api_block_device()
 	local http = require("luci.http")
 	http.prepare_content("application/json")
@@ -210,10 +223,8 @@ function api_block_device()
 		return
 	end
 
-	-- Protection for management computer and gateways
-	local mac_upper = mac:upper()
-	if mac_upper == "A0:36:BC:D2:36:0F" then
-		http.write_json({ success = false, error = "Cannot block management computer (A0:36:BC:D2:36:0F)" })
+	if is_management_client(mac) then
+		http.write_json({ success = false, error = "无法阻断当前管理设备" })
 		return
 	end
 
@@ -268,12 +279,6 @@ function api_limit_speed()
 		return
 	end
 
-	local mac_upper = mac:upper()
-	if mac_upper == "A0:36:BC:D2:36:0F" then
-		http.write_json({ success = false, error = "Cannot apply QoS limit to management computer (A0:36:BC:D2:36:0F)" })
-		return
-	end
-
 	local sys = require("luci.sys")
 	local qmac = mac_quote(mac)
 
@@ -286,6 +291,10 @@ function api_limit_speed()
 		})
 		return
 	elseif action == "enable" then
+		if is_management_client(mac) then
+			http.write_json({ success = false, error = "无法限制当前管理设备的网速" })
+			return
+		end
 		local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh enable %s 2>&1" % { qmac })
 		local success = (result:find("enabled") ~= nil or result:find("active") ~= nil)
 		http.write_json({
@@ -313,6 +322,10 @@ function api_limit_speed()
 	end
 
 	-- Default: apply
+	if is_management_client(mac) then
+		http.write_json({ success = false, error = "无法限制当前管理设备的网速" })
+		return
+	end
 	local download = http.formvalue("download") or "0"
 	local upload = http.formvalue("upload") or "0"
 	local enabled = http.formvalue("enabled")
@@ -328,6 +341,10 @@ function api_limit_speed()
 	local result = sys.exec("/usr/libexec/clientmanager-speedlimit.sh apply %s %s %s %s 2>&1" % {
 		qmac, download, upload, enabled
 	})
+	if result:find("^Error:") then
+		http.write_json({ success = false, active = false, error = result })
+		return
+	end
 	local is_active = (result:find("active") ~= nil or enabled == "1")
 	local success = (result:find("active") ~= nil or result:find("saved") ~= nil or result:find("removed") ~= nil)
 
@@ -452,6 +469,10 @@ function api_schedule()
 			return
 		end
 
+		if is_management_client(mac) then
+			http.write_json({ success = false, error = "无法为当前管理设备设置定时阻断" })
+			return
+		end
 		local uci = require("luci.model.uci").cursor()
 		local section = uci:add("clientmanager", "schedule")
 		uci:set("clientmanager", section, "mac", mac:lower())
@@ -699,13 +720,7 @@ local function get_network_topology()
 		end
 	end
 
-	local wan_ips = {
-		["192.168.8.1"] = true,
-		["192.168.8.111"] = true,
-		["192.168.6.1"] = true,
-		["127.0.0.1"] = true
-	}
-
+	local wan_ips = { ["127.0.0.1"] = true }
 	local ubus = require("ubus").connect()
 	if ubus then
 		local wan_st = ubus:call("network.interface.wan", "status", {})
@@ -1092,6 +1107,9 @@ function get_connected_devices()
 
 	local allowed_set = {}
 	local allowed_list = uci:get_list("clientmanager", "global", "allowed") or {}
+	for _, admin in ipairs(uci:get_list("clientmanager", "global", "management_mac") or {}) do
+		allowed_set[admin:lower()] = true
+	end
 	for _, amac in ipairs(allowed_list) do
 		if amac and amac ~= "" then allowed_set[amac:lower()] = true end
 	end
@@ -1238,7 +1256,7 @@ function get_connected_devices()
 
 		local is_blocked = false
 		if mode == "whitelist" then
-			is_blocked = not allowed_set[ml]
+			is_blocked = next(allowed_set) ~= nil and not allowed_set[ml]
 		else
 			is_blocked = blocked_set[ml] or false
 		end

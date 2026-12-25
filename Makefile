@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-clientmanager
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 PKG_MAINTAINER:=Your Name <your.email@example.com>
 PKG_LICENSE:=Apache-2.0

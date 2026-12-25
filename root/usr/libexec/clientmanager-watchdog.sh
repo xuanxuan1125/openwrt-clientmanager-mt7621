@@ -3,6 +3,8 @@
 # Periodically collects traffic data, tracks online status,
 # enforces scheduled blocking, and cleans up old records
 
+. /usr/libexec/clientmanager-network.sh
+
 DATA_DIR="/etc/clientmanager"
 LAST_CLEANUP_FILE="$DATA_DIR/.last_cleanup"
 LAST_SCHEDULE_FILE="$DATA_DIR/.last_schedule"
@@ -48,9 +50,6 @@ enforce_schedules() {
         local name=$(uci get "clientmanager.${section}.name" 2>/dev/null)
 
         [ -z "$mac" ] && continue
-        # Protect management host
-        [ "$(echo "$mac" | tr 'a-z' 'A-Z')" = "A0:36:BC:D2:36:0F" ] && continue
-
         local day_start_key="${current_day}_start"
         local day_end_key="${current_day}_end"
 
@@ -83,7 +82,17 @@ check_whitelist_mode() {
     [ "$mode" != "whitelist" ] && return
 
     # In safe-mode, never drop all non-allowed packets without guaranteeing management access
-    local allowed_list=$(uci get_list clientmanager.global.allowed 2>/dev/null)
+    local allowed_list=$(management_macs)
+    local mac
+    for mac in $(uci -q get clientmanager.global.allowed); do
+        echo "$mac" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' || continue
+        allowed_list="$allowed_list $mac"
+    done
+    # An empty allowlist must not cut off every LAN client.
+    if [ -z "$allowed_list" ]; then
+        iptables -F CLIENTMGR_WHITELIST 2>/dev/null
+        return
+    fi
     if ! iptables -L CLIENTMGR_WHITELIST -n >/dev/null 2>&1; then
         iptables -N CLIENTMGR_WHITELIST 2>/dev/null
         iptables -I FORWARD 1 -j CLIENTMGR_WHITELIST 2>/dev/null
@@ -91,14 +100,10 @@ check_whitelist_mode() {
         iptables -F CLIENTMGR_WHITELIST 2>/dev/null
     fi
 
-    # Always allow management host and gateways
-    iptables -A CLIENTMGR_WHITELIST -s 192.168.6.237 -j RETURN 2>/dev/null
-    iptables -A CLIENTMGR_WHITELIST -d 192.168.6.237 -j RETURN 2>/dev/null
-    iptables -A CLIENTMGR_WHITELIST -m mac --mac-source A0:36:BC:D2:36:0F -j RETURN 2>/dev/null
-
     for mac in $allowed_list; do
-        [ -z "$mac" ] && continue
         iptables -A CLIENTMGR_WHITELIST -m mac --mac-source "$mac" -j RETURN 2>/dev/null
+        local ip=$(awk -v m="$mac" 'tolower($4)==tolower(m) && $6=="br-lan" {print $1; exit}' /proc/net/arp)
+        [ -n "$ip" ] && iptables -A CLIENTMGR_WHITELIST -d "$ip" -j RETURN 2>/dev/null
     done
 
     iptables -A CLIENTMGR_WHITELIST -j DROP 2>/dev/null
@@ -111,9 +116,7 @@ check_new_devices() {
     local known_devices_file="$DATA_DIR/known_devices.list"
     touch "$known_devices_file"
 
-    local wan_ips="192.168.8.1 192.168.8.111 192.168.6.1 127.0.0.1"
-    local gw=$(ip -4 route show default 2>/dev/null | awk '{print $3}' | head -1)
-    [ -n "$gw" ] && wan_ips="$wan_ips $gw"
+    local wan_ips=$(get_wan_ips)
 
     while read -r line; do
         local iface=$(echo "$line" | awk '{print $6}')

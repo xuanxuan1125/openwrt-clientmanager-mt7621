@@ -42,9 +42,4 @@
 
 ---
 
-## 归档产物校验 (Release Artifacts)
-
-| 文件名 | SHA256 校验和 | 大小 | 架构 |
-| :--- | :--- | :--- | :--- |
-| `luci-app-clientmanager_1.1.0-5_all.ipk` | `af351d8f7379f73439dad3978e077e92b269539d7d429fcee5eeb19d24cbb950` | 39,430 Bytes | `all` |
-| `luci-app-clientmanager_1.1.0-5_all.ipk.sha256` | `ec87c2923ce2b088be25b9ca5689ff793ed952aba38d73154fecc41d4f6be286` | 105 Bytes | `all` |
+旧版安装包已撤下。请使用[当前版本](README.md#六安装包和校验文件)。

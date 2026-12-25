@@ -3,6 +3,8 @@
 # Usage: clientmanager-traffic.sh [action] [parameters]
 # Actions: collect, stats, reset, device, cleanup, realtime, track_online
 
+. /usr/libexec/clientmanager-network.sh
+
 DATA_DIR="/etc/clientmanager"
 TRAFFIC_FILE="$DATA_DIR/traffic.db"
 ONLINE_FILE="$DATA_DIR/online.db"
@@ -27,15 +29,6 @@ init_db() {
         echo "# Client Manager Traffic Database" > "$TRAFFIC_FILE"
         echo "# Format: MAC|IP|HOSTNAME|DOWNLOAD|UPLOAD|LAST_SEEN|FIRST_SEEN|IPV6|STAT_SRC|RAW_DL|RAW_UL|COUNTER_ID" >> "$TRAFFIC_FILE"
     fi
-}
-
-get_wan_ips() {
-    local wan_ips="192.168.8.1 192.168.8.111 192.168.6.1 127.0.0.1"
-    local gw=$(ip -4 route show default 2>/dev/null | awk '{print $3}' | head -1)
-    [ -n "$gw" ] && wan_ips="$wan_ips $gw"
-    local ubus_gw=$(ubus call network.interface.wan status 2>/dev/null | grep '"nexthop"' | awk -F'"' '{print $4}')
-    [ -n "$ubus_gw" ] && wan_ips="$wan_ips $ubus_gw"
-    echo "$wan_ips"
 }
 
 get_wifi_ifaces() {

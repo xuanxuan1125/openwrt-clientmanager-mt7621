@@ -2,6 +2,12 @@
 
 All notable changes to `luci-app-clientmanager` for the MT7621 & MT7981B / OpenWrt & ImmortalWrt environments will be documented in this file.
 
+## [1.1.0-7]
+
+- Read router and gateway addresses from the running network. Resolve the LuCI request peer through the LAN neighbor table for blocking, scheduling and rate-limit checks.
+- Keep persistent management MAC addresses in local UCI settings. Exclude these devices from blocking and shaping, and allow them in whitelist mode.
+- Retire older packages containing site-specific addresses and publish new IPK and APK builds.
+
 ## [1.1.0-6] - 2026-12-25 (SoftBank Air6 wired traffic accounting)
 
 - Use the physical LAN port counters on the Air6 when the bridge learns a single client MAC on that port. Both cumulative traffic and live rates include hardware-forwarded bytes.
@@ -151,9 +157,9 @@ All notable changes to `luci-app-clientmanager` for the MT7621 & MT7981B / OpenW
 
 ### Fixed
 - **WAN & Upstream Gateway Auto-Exclusion**:
-  - Dynamically queries network topology (`ubus`, `ip route`, bridge ports) and filters out WAN devices (`wan`, `192.168.8.1`, `192.168.8.111`, `192.168.6.1`, `127.0.0.1`) across controller, traffic collector, watchdog, and UI overview.
+  - Dynamically queries network topology (`ubus`, `ip route`, bridge ports) and filters out WAN devices (WAN interfaces, gateways and local addresses) across controller, traffic collector, watchdog, and UI overview.
 - **MAC-based Identity Deduplication & APIPA (169.254.x.x) Normalization**:
-  - Unified multi-IP records per physical device (e.g., dual-stack IPv4/IPv6, mobile phone link-local `169.254.132.98` alongside DHCP lease `192.168.6.203`).
+  - Unified multi-IP records per physical device (e.g., dual-stack IPv4/IPv6, a mobile device with both a link-local address and a DHCP lease).
   - Prioritizes valid LAN subnet addresses and prevents duplicate rows or traffic counters being clobbered by link-local addresses.
 - **Flow Offload-Immune Real-Time Speed Monitoring**:
   - Overcame MT7621 PPE hardware offloading and Linux `nft_flow_offload` bypassing Netfilter `FORWARD` chain (which caused real-time speeds to perpetually show `0 B/s`).
@@ -192,8 +198,8 @@ All notable changes to `luci-app-clientmanager` for the MT7621 & MT7981B / OpenW
   - Added missing IEEE OUI prefix `A0-36-BC` (Realtek Semiconductor) to `oui.txt` for local NIC hardware identification.
 
 ### Added
-- **Management Host Protection (Hardcoded Fail-Safe)**:
-  - Whitelisted host MAC `A0:36:BC:D2:36:0F`, management IP `192.168.6.237`, router IP `192.168.6.1`, and CPE modem IP `192.168.8.1` directly in iptables filter chains and Lua controller, ensuring the administrator can never be locked out by accidental blocking or rate-limiting.
+- **Management Host Protection**:
+  - Added management host and gateway protection to the firewall and LuCI controller.
 - **Python-based Build Automation**:
   - Created `scripts/build_ipk.py` to build compliant OpenWrt `.ipk` packages anywhere without requiring the full OpenWrt SDK or buildroot.
   - Created `scripts/convert_po.py` to compile gettext `.po` files directly into LuCI binary `.lmo` files using pure Python.

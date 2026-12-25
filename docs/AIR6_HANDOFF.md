@@ -1,6 +1,6 @@
 # SoftBank Air6 CPE 流量统计交接
 
-2026-12-25 在 Air6 上完成 SSH 升级和双向传输验收。实机安装包为 [luci-app-clientmanager-1.1.0-r6.apk](../dist/luci-app-clientmanager-1.1.0-r6.apk)，管理入口为 LuCI → 服务 → 客户端管理 → 流量统计。
+2026-12-25 在 Air6 上完成 SSH 升级和双向传输验收。以下实机记录对应 r6。r7 改用运行时地址识别，安装包见下方升级步骤。管理入口为 LuCI → 服务 → 客户端管理 → 流量统计。
 
 ## 实机接法与适用范围
 
@@ -34,20 +34,20 @@
 
 ## 升级与复验
 
-1. 在维护电脑下载本目录对应版本的 [APK](../dist/luci-app-clientmanager-1.1.0-r6.apk) 和 [SHA-256 校验文件](../dist/luci-app-clientmanager-1.1.0-r6.apk.sha256)。实测包摘要为 `06729c37f8ce0754132272d0a3fb6e7eb72553dc536b7a59525015262a455b8c`。
+1. 在维护电脑下载本目录对应版本的 [APK](../dist/luci-app-clientmanager-1.1.0-r7.apk) 和 [SHA-256 校验文件](../dist/luci-app-clientmanager-1.1.0-r7.apk.sha256)。
 2. 在 CPE 上备份配置和计数。用 SCP 将备份复制到维护电脑，妥善保存；CPE 的 `/tmp` 会在重启时清空。
 
    ```sh
    umask 077
-   flock /var/run/clientmanager_collect.lock tar -czf /tmp/clientmanager-before-r6.tgz -C / etc/config/clientmanager etc/clientmanager
+   flock /var/run/clientmanager_collect.lock tar -czf /tmp/clientmanager-before-r7.tgz -C / etc/config/clientmanager etc/clientmanager
    ```
 
 3. 将 APK 和校验文件上传至 CPE 的 `/tmp`，在 CPE 上执行以下命令。包为本仓库构建的未签名 APK；这次离线安装使用固件中已有的依赖。
 
    ```sh
    cd /tmp
-   sha256sum -c luci-app-clientmanager-1.1.0-r6.apk.sha256 &&
-     apk --no-network --repositories-file /dev/null --allow-untrusted add ./luci-app-clientmanager-1.1.0-r6.apk
+   sha256sum -c luci-app-clientmanager-1.1.0-r7.apk.sha256 &&
+     apk --no-network --repositories-file /dev/null --allow-untrusted add ./luci-app-clientmanager-1.1.0-r7.apk
    /etc/init.d/clientmanager status
    /usr/libexec/clientmanager-air6-ports.sh
    ```
@@ -65,17 +65,11 @@
 
 ## 构建与回退
 
-在仓库根目录用 Python 3 构建。IPK 对应修订号 `1.1.0-6`，转换后的 APK 版本为 `1.1.0-r6`。构建器会写入打包时间，新构建的摘要可以与实测归档不同。
+在仓库根目录用 Python 3 构建。IPK 对应修订号 `1.1.0-7`，转换后的 APK 版本为 `1.1.0-r7`。构建器会写入打包时间，重新构建后的摘要可能不同，请核对配套校验文件。
 
 ```sh
 python3 scripts/build_ipk.py
-python3 scripts/build_apk.py dist/luci-app-clientmanager_1.1.0-6_all.ipk
+python3 scripts/build_apk.py dist/luci-app-clientmanager_1.1.0-7_all.ipk
 ```
 
-如需回退，在维护电脑执行 `python3 scripts/build_apk.py dist/luci-app-clientmanager_1.1.0-5_all.ipk`，将生成的 r5 APK 和升级前的备份上传至 CPE 的 `/tmp`。先导出需要保留的 r6 统计记录，并对 r5 包执行安装模拟：
-
-```sh
-apk --no-network --repositories-file /dev/null --allow-untrusted add --simulate /tmp/luci-app-clientmanager-1.1.0-r5.apk
-```
-
-确认模拟结果仅降级本插件后，停止 `clientmanager` 服务，执行上面的安装命令并移除 `--simulate`，再用 `tar -xzf /tmp/clientmanager-before-r6.tgz -C /` 恢复同一时间点的配置、数据库和基线，最后执行 `/etc/init.d/clientmanager start`。恢复快照会让统计回到备份时刻。此次实机验收保留 r6，未执行降级。
+回退时使用升级前在维护电脑保存的 APK 和配套备份。先导出需要保留的统计记录，在 CPE 上用 `apk --no-network --repositories-file /dev/null --allow-untrusted add --simulate` 加上原 APK 路径进行模拟。确认只降级本插件后，停止 `clientmanager` 服务，移除 `--simulate` 执行安装。用 `tar -xzf /tmp/clientmanager-before-r7.tgz -C /` 恢复升级前的配置、数据库和基线，再执行 `/etc/init.d/clientmanager start`。恢复快照会让统计回到备份时刻。

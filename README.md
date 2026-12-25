@@ -3,22 +3,12 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Target: OpenWrt 22.03 / 24.10](https://img.shields.io/badge/OpenWrt-22.03%20%7C%2024.10-green.svg)]()
 [![Arch: all](https://img.shields.io/badge/Architecture-all-orange.svg)]()
-[![Version: 1.1.0-6](https://img.shields.io/badge/Version-1.1.0--6-brightgreen.svg)](docs/AIR6_HANDOFF.md)
-[![Visibility: Private](https://img.shields.io/badge/Security-Private%20Only-red.svg)]()
+[![Version: 1.1.0-7](https://img.shields.io/badge/Version-1.1.0--7-brightgreen.svg)](docs/AIR6_HANDOFF.md)
 
 本仓库为专为 **京东云一代 (JDCloud RE-SP-01B, MediaTek MT7621)** 与 **Cudy TR3000 v1 (MediaTek MT7981B, ARM64)** 路由器，深度适配 **OpenWrt 22.03.0-rc5 / ImmortalWrt 24.10** 的客户端管理插件正式版。
 架构为通用 `all` 包，包含原生 Lua 控制器、LuCI 视图、高性能流量统计与访问控制模块。
 
-**SoftBank Air6（OpenWrt SNAPSHOT / APK）** 已验证单客户端有线端口的硬件加速流量统计。[下载实测 APK](dist/luci-app-clientmanager-1.1.0-r6.apk) · [交接文档、升级步骤与实测记录](docs/AIR6_HANDOFF.md)
-
----
-
-> [!CAUTION]
-> **私有仓库声明与安全警告 (Strictly Private)**
-> 
-> 本工程在控制器（`luasrc/controller/clientmanager.lua`）及底层防火墙拦截脚本（`root/usr/libexec/clientmanager-block.sh`、`root/usr/libexec/clientmanager-speedlimit.sh`、`root/usr/libexec/clientmanager-watchdog.sh`）中内置了**防误锁死硬编码保护机制**，包含了专用的管理员内网 IP、管理网卡 MAC 地址以及光猫/模组管理 IP。
-> 
-> **严禁将本仓库设为 Public 公开仓库！必须始终保持为 GitHub Private 私有仓库！**
+**SoftBank Air6（OpenWrt SNAPSHOT / APK）** 已验证单客户端有线端口的硬件加速流量统计。[下载 Air6 APK](dist/luci-app-clientmanager-1.1.0-r7.apk) · [交接文档、升级步骤与实测记录](docs/AIR6_HANDOFF.md)
 
 ---
 
@@ -26,8 +16,8 @@
 
 - **上游溯源**: 基于 [zhete/luci-app-clientmanager](https://github.com/zhete/luci-app-clientmanager) (`62a3e06`) 深度适配与修复
 - **正式版本**: `1.1.0`
-- **软件包修订号**: `6`
-- **完整 IPK 版本**: `1.1.0-6`
+- **软件包修订号**: `7`
+- **完整 IPK 版本**: `1.1.0-7`
 - **适配硬件与系统**:
   - **平台 1 (旧版)**: JDCloud RE-SP-01B (MediaTek MT7621, OpenWrt 22.03.0-rc5, Linux 5.10, MIPS 小端, mac80211 驱动)
   - **平台 2 (新版)**: Cudy TR3000 v1 (MediaTek MT7981B Filogic 820, ImmortalWrt 24.10, Linux 6.6, ARM64, mtwifi 闭源驱动)
@@ -56,7 +46,7 @@
 
 ### 2. 基础监控与控制特性 (继承自 v1.0.0 稳定版)
 - **WAN 与上游网关自动过滤排除**:
-  - 动态识别网络拓扑与上游网关（`192.168.8.1`、`192.168.8.111`、`wan` 接口、路由器本机 IP），在控制器、流量采集与看门狗端全面屏蔽，杜绝 WAN 设备误报为内网在线终端。
+  - 动态识别网络拓扑与上游网关（`wan` 接口、默认路由、路由器本机 IP），在控制器、流量采集与看门狗端全面屏蔽，杜绝 WAN 设备误报为内网在线终端。
 - **基于 MAC 唯一性去重与链路本地 (169.254.x.x) 规范化**:
   - 彻底解决移动终端因 DHCP 租约与链路本地探测广播产生多行重复记录的问题，优先绑定主 LAN 子网 IP。
 - **免疫 Flow Offloading 的硬件驱动级实时测速**:
@@ -65,8 +55,8 @@
   - 严格分离 Wi-Fi 芯片硬件计数器与有线以太网 Netfilter 计数器，采用纯单调增量累加（Monotonic Deltas）写入数据库。
 - **完整覆盖 IPv6 隐私临时地址**:
   - 在 `ip6tables` 中上行方向通过 MAC 地址匹配（`-m mac --mac-source`），全量覆盖终端生成的 RFC 4941 隐私扩展临时 IPv6 地址。
-- **管理端防死锁硬编码白名单**:
-  - 核心阻断与限速逻辑加入管理员设备硬保护，防止误操作导致当前管理 PC 或网关断连。
+- **管理设备保护**:
+  - LuCI 通过当前请求的来源地址和邻居表识别管理设备。需要保护定时任务或白名单中的管理设备时，在「客户端管理 → 设置」中填写管理设备 MAC 地址，配置仅保存在路由器本地。
 
 ---
 
@@ -74,7 +64,7 @@
 
 ```text
 luci-app-clientmanager/
-├── Makefile                                # OpenWrt SDK 编译配置文件 (1.1.0-1)
+├── Makefile                                # OpenWrt SDK 编译配置文件
 ├── LICENSE                                 # Apache-2.0 许可证
 ├── README.md                               # 本工程说明文档
 ├── CHANGELOG.md                            # 变更与修复日志
@@ -97,6 +87,7 @@ luci-app-clientmanager/
 │   │   └── uci-defaults/luci-clientmanager # 安装默认配置初始化
 │   └── usr/
 │       ├── libexec/                        # 底层服务执行脚本
+│       │   ├── clientmanager-network.sh    # 读取本机地址、网关和管理设备配置
 │       │   ├── clientmanager-block.sh      # 设备阻断与恢复
 │       │   ├── clientmanager-firewall.sh   # 防火墙链路处理与 QoS 自愈钩子
 │       │   ├── clientmanager-speedlimit.sh # QoS 限速引擎与选择性硬件卸载排除
@@ -110,11 +101,12 @@ luci-app-clientmanager/
 │       ├── clientmanager.po                # 简体中文源码
 │       └── clientmanager.zh-cn.lmo         # 预编译 LuCI 字典
 ├── scripts/                                # 本地独立自动化工具
-│   ├── build_ipk.py                        # 跨平台纯 Python IPK 打包脚本 (1.1.0-1)
+│   ├── build_ipk.py                        # 跨平台纯 Python IPK 打包脚本
+│   ├── build_apk.py                        # 将 IPK 转换为 APK
 │   └── convert_po.py                       # 纯 Python PO -> LMO 编译器
 └── dist/                                   # 归档发布产物
-    ├── luci-app-clientmanager_1.1.0-1_all.ipk
-    └── luci-app-clientmanager_1.1.0-1_all.ipk.sha256
+    ├── luci-app-clientmanager_1.1.0-7_all.ipk
+    └── luci-app-clientmanager_1.1.0-7_all.ipk.sha256
 ```
 
 ---
@@ -141,12 +133,12 @@ Air6 使用 APK，见[升级与复验](docs/AIR6_HANDOFF.md#升级与复验)。�
 
 ### 1. 使用预构建 IPK 安装或升级
 
-将 `dist/` 中的 IPK 上传至路由器并安装：
+在维护电脑上将 `ROUTER_HOST` 设为路由器的管理地址，再上传 IPK 并通过 SSH 安装。
 
 ```bash
-scp dist/luci-app-clientmanager_1.1.0-6_all.ipk root@192.168.6.1:/tmp/
-ssh root@192.168.6.1
-opkg install /tmp/luci-app-clientmanager_1.1.0-6_all.ipk
+scp dist/luci-app-clientmanager_1.1.0-7_all.ipk root@"$ROUTER_HOST":/tmp/
+ssh root@"$ROUTER_HOST"
+opkg install /tmp/luci-app-clientmanager_1.1.0-7_all.ipk
 ```
 
 安装完成后，在浏览器访问路由器管理页面的 **「服务」->「客户端管理」** 即可。
@@ -155,7 +147,7 @@ opkg install /tmp/luci-app-clientmanager_1.1.0-6_all.ipk
 
 ```bash
 # 升级安装
-opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-6_all.ipk
+opkg install --force-reinstall /tmp/luci-app-clientmanager_1.1.0-7_all.ipk
 
 # 清理 LuCI 缓存并重启服务
 rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
@@ -164,19 +156,9 @@ rm -f /tmp/luci-indexcache && rm -rf /tmp/luci-modulecache/*
 
 ---
 
-## 六、归档产物校验 (Release Artifacts)
+## 六、安装包和校验文件
 
-| 文件名 | SHA256 校验和 | 大小 |
-| :--- | :--- | :--- |
-| `luci-app-clientmanager-1.1.0-r6.apk` | `06729c37f8ce0754132272d0a3fb6e7eb72553dc536b7a59525015262a455b8c` | 41,186 Bytes |
-| `luci-app-clientmanager_1.1.0-6_all.ipk` | `9cad8ca970449ed599afffb57093169f2e73372871b3d88db5f9a01e1efbe89e` | 40,257 Bytes |
-| `luci-app-clientmanager_1.1.0-5_all.ipk` | `af351d8f7379f73439dad3978e077e92b269539d7d429fcee5eeb19d24cbb950` | 39,430 Bytes |
-| `luci-app-clientmanager_1.1.0-5_all.ipk.sha256` | `ec87c2923ce2b088be25b9ca5689ff793ed952aba38d73154fecc41d4f6be286` | 105 Bytes |
-| `luci-app-clientmanager_1.1.0-4_all.ipk` | `2e4dd10040c9603878d3da50c71a47254f9d089047faf88d65681a0baa2f5288` | 37,126 Bytes |
-| `luci-app-clientmanager_1.1.0-4_all.ipk.sha256` | `5be8838959135a3564294dbce7d0e21cf301070f3c0f67510aec52aae4a1627a` | 105 Bytes |
-| `luci-app-clientmanager_1.1.0-3_all.ipk` | `20b0f019ddd569c3607d950c853f39cb7d6c49af44e88992171e8e49e18bed20` | 35,242 Bytes |
-| `luci-app-clientmanager_1.1.0-3_all.ipk.sha256` | `b621dde567ee10f6251e87e668741a953020c09ee27001c621df8559ebbcbd91` | 106 Bytes |
-| `luci-app-clientmanager_1.1.0-2_all.ipk` | `cdc9e0df73518a080ef2360038e3563552d00ad75dbf6ceb19eab4cd491f7ed3` | 34,550 Bytes |
-| `luci-app-clientmanager_1.1.0-2_all.ipk.sha256` | `e4afbba47e65541a4f0b184c125fe8c88889a4eaa2e88e57c53855aec412d024` | 106 Bytes |
-| `luci-app-clientmanager_1.1.0-1_all.ipk` | `29ed232d1fbd036e942b414cdc5c4c3777d8fd1f150d5a890c9e1fa34b36c285` | 34,769 Bytes |
+- Air6 使用 [APK](dist/luci-app-clientmanager-1.1.0-r7.apk) 和 [SHA-256](dist/luci-app-clientmanager-1.1.0-r7.apk.sha256)。
+- opkg 设备使用 [IPK](dist/luci-app-clientmanager_1.1.0-7_all.ipk) 和 [SHA-256](dist/luci-app-clientmanager_1.1.0-7_all.ipk.sha256)。
 
+在下载目录运行 `sha256sum -c 文件名.sha256` 检查安装包。GitHub Actions 会重新构建 IPK，请使用同一下载来源的校验文件。

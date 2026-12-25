@@ -12,27 +12,14 @@
 #   clientmanager-speedlimit.sh status [mac]
 #   clientmanager-speedlimit.sh healthcheck
 
+. /usr/libexec/clientmanager-network.sh
+
 LOG_TAG="clientmanager-speedlimit"
 MODULES_DIR="/lib/modules/5.10.127"
 
 log() {
     logger -t "$LOG_TAG" "$1"
     echo "[$LOG_TAG] $1"
-}
-
-# Safety check: Protect router and management PC
-is_protected_target() {
-    local mac="$1"
-    local ip="$2"
-    local mac_upper=$(echo "$mac" | tr 'a-z' 'A-Z')
-
-    [ "$mac_upper" = "A0:36:BC:D2:36:0F" ] && return 0
-    [ "$ip" = "192.168.6.237" ] && return 0
-    [ "$ip" = "192.168.6.1" ] && return 0
-    [ "$ip" = "192.168.8.1" ] && return 0
-    [ "$ip" = "192.168.8.111" ] && return 0
-
-    return 1
 }
 
 load_kernel_modules() {
@@ -353,6 +340,10 @@ enable_limit() {
     local mac="$1"
     local sec=$(find_section_by_mac "$mac")
     if [ -n "$sec" ]; then
+        if is_protected_target "$mac" "$(get_ipv4_by_mac "$mac")"; then
+            echo "Error: Cannot enable a limit for a protected device"
+            return 1
+        fi
         uci set "clientmanager.${sec}.enabled=1"
         uci commit clientmanager
         sync_kernel

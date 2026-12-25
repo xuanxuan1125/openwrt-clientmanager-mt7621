@@ -365,10 +365,6 @@
     }
 
     function blockDevice(mac, name) {
-        if (mac.toUpperCase() === 'A0:36:BC:D2:36:0F') {
-            alert('<%:无法阻断当前 Windows 管理电脑 (A0:36:BC:D2:36:0F)！%>');
-            return;
-        }
         if (confirm('<%:确认阻断设备%> "' + name + '" (' + mac + ')?')) {
             new XHR().post('<%=url("admin/services/clientmanager/api/block")%>', {
                 'mac': mac,
@@ -436,10 +432,6 @@
     }
 
     function limitDevice(mac, name, currentDl, currentUl, currentStatus) {
-        if (mac.toUpperCase() === 'A0:36:BC:D2:36:0F') {
-            alert('<%:无法限制当前 Windows 管理电脑 (A0:36:BC:D2:36:0F) 的网速！%>');
-            return;
-        }
 
         var defaultDl = (currentDl && parseInt(currentDl) > 0) ? currentDl : '20480';
         var defaultUl = (currentUl && parseInt(currentUl) > 0) ? currentUl : '5120';

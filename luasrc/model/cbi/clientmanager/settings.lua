@@ -17,6 +17,11 @@ o:value("blacklist", translate("Blacklist (block listed devices)"))
 o:value("whitelist", translate("Whitelist (allow only listed devices)"))
 o.description = translate("Blacklist blocks specified devices; Whitelist only allows specified devices")
 
+o = s:option(DynamicList, "management_mac", translate("管理设备 MAC 地址"))
+o.datatype = "macaddr"
+o.rmempty = true
+o.description = translate("仅保存在本机。阻断、定时规则和限速会跳过这些设备，白名单模式会放行它们。")
+
 o = s:option(Flag, "autoblock", translate("Auto-block new devices"))
 o.default = 0
 o.rmempty = false

@@ -3,6 +3,8 @@
 # Usage: clientmanager-block.sh <mac_address> [action]
 # Actions: block, unblock, check, restore
 
+. /usr/libexec/clientmanager-network.sh
+
 if [ "$1" = "restore" ]; then
     ACTION="restore"
     MAC=""
@@ -32,18 +34,6 @@ ensure_block_chain() {
     fi
 }
 
-is_protected_target() {
-    local mac="$1"
-    local ip="$2"
-
-    [ "$mac" = "A0:36:BC:D2:36:0F" ] && return 0
-    [ "$ip" = "192.168.6.237" ] && return 0
-    [ "$ip" = "192.168.6.1" ] && return 0
-    [ "$ip" = "192.168.8.1" ] && return 0
-
-    return 1
-}
-
 block_device() {
     local mac="$1"
     local ip=$(get_ip_by_mac "$mac")
@@ -68,7 +58,7 @@ block_device() {
     fi
 
     # Update UCI list
-    local existing=$(uci get_list clientmanager.global.blocked 2>/dev/null | grep -i "$mac")
+    local existing=$(uci -q get clientmanager.global.blocked 2>/dev/null | grep -i "$mac")
     if [ -z "$existing" ]; then
         uci add_list clientmanager.global.blocked="$mac"
         uci commit clientmanager
@@ -112,7 +102,7 @@ check_device() {
 
 restore_rules() {
     ensure_block_chain
-    local blocked_list=$(uci get_list clientmanager.global.blocked 2>/dev/null)
+    local blocked_list=$(uci -q get clientmanager.global.blocked 2>/dev/null)
 
     for mac in $blocked_list; do
         [ -z "$mac" ] && continue
